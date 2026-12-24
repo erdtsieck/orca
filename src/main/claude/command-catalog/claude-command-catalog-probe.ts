@@ -58,9 +58,17 @@ export function createClaudeCommandCatalogProbe(
               !legacy &&
               !args.some((arg) => /^--(?:settings|strict-mcp-config)(?:=|$)/.test(arg))
             ) {
-              const rows = await discoverClaudeToolSkills(cli, init, cwd, env)
               const seen = new Set(base.map((c) => c.name))
-              commands = [...base, ...rows.filter((row) => !seen.has(row.name))]
+              await discoverClaudeToolSkills(cli, init, cwd, env, (rows) => {
+                if (cli !== query || signal?.aborted || isCurrent?.() === false) {
+                  return
+                }
+                const additions = rows.filter((row) => !seen.has(row.name))
+                if (additions.length) {
+                  commands = [...(commands ?? base), ...additions]
+                  publish?.(commands)
+                }
+              })
             }
           }
         })
@@ -70,6 +78,7 @@ export function createClaudeCommandCatalogProbe(
       signal?.throwIfAborted()
     } finally {
       query?.close()
+      query = undefined
     }
     if (!commands?.length) {
       throw new Error('Claude listed no commands')

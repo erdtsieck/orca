@@ -21,6 +21,7 @@ import {
   claudeSupportsMcpApps
 } from '../mcp-apps/claude-mcp-apps'
 import type { ClaudeSession } from '../claude-structured-session-state'
+import { resolveFirstClaudeSkill } from '../../command-catalog/claude-at-rest-skill-tools'
 import * as skillTools from './claude-mcp-skill-tools'
 import * as S from './claude-mcp-skills'
 
@@ -94,7 +95,6 @@ export async function refreshClaudeMcpSkills(
   options?: {
     list?: (s: McpSkillsServer) => Promise<L.McpSkillsListing>
     probeStdioServer?: string
-    signal?: AbortSignal
   }
 ): Promise<void> {
   const conn = session?.connection
@@ -117,7 +117,7 @@ export async function refreshClaudeMcpSkills(
         session.capabilities ?? [],
         CLAUDE_MCP_APP_CALL_CAPABILITIES
       )
-        ? (row, settings) => skillTools.listClaudeToolSkills(mcp, row, settings, options?.signal)
+        ? (row, settings) => skillTools.listClaudeToolSkills(mcp, row, settings)
         : undefined,
       list: options?.list ?? L.mcpSkillsListings.list.bind(L.mcpSkillsListings),
       resolveStdio: (row) => resolveClaudeStdioServer(session, row),
@@ -127,9 +127,7 @@ export async function refreshClaudeMcpSkills(
       session.events?.publish({ activity: false })
     }
   } catch (error) {
-    if (!options?.signal?.aborted) {
-      console.warn('[mcp-skills] could not read the chat’s MCP servers', error)
-    }
+    console.warn('[mcp-skills] could not read the chat’s MCP servers', error)
   }
 }
 
@@ -176,7 +174,7 @@ export async function withClaudeMcpSkill(
   read = L.readMcpSkillMarkdown,
   refresh = refreshClaudeMcpSkills,
   invalidate: (serverName: string) => void = (name) => L.mcpSkillsListings.invalidateServer(name)
-): Promise<{ content: unknown[]; clientComposed: boolean }> {
+): Promise<{ content: unknown[]; clientComposed: boolean; validate?: () => void }> {
   const pass = () => ({ content: [...content], clientComposed: false })
   const last = E.record(content.at(-1))
   const inv =
@@ -186,72 +184,54 @@ export async function withClaudeMcpSkill(
   if (!inv || session.commands.commands?.some((c) => c.name === inv.name)) {
     return pass()
   }
-  const selected = session.dispatchSequence ? undefined : session.atRestMcpSkills?.get(inv.name)
-  const matches = (offer?: S.McpSkillOffer) =>
-    !selected ||
-    (offer?.readThroughClaude &&
-      offer.server.transport === 'http' &&
-      offer.server.url === selected.url &&
-      offer.entry.description === selected.description)
+  const selected = session.atRestMcpSkills?.get(inv.name)
+  const isCommand = () => session.commands.commands?.some((c) => c.name === inv.name)
   const unavailable = () =>
     skillUnavailable(
       'MCP skill could not be loaded',
       `Claude couldn’t load /${inv.name}. Check /mcp and try again.`
     )
-  if (
-    !claudeVersionReaches(
-      (await waitForPromiseWithSignal(readClaudeInitMeta(session), signal)).version,
-      CLIENT_COMPOSED_MIN_VER
-    )
-  ) {
-    if (selected) {
+  const meta = await waitForPromiseWithSignal(readClaudeInitMeta(session), signal)
+  if (!claudeVersionReaches(meta.version, CLIENT_COMPOSED_MIN_VER)) {
+    if (selected && !isCommand()) {
       throw unavailable()
     }
     return pass()
   }
   const offerOf = () => session.mcpSkills?.offerFor(inv.name, session.commands.commands)
   const formerOf = () => session.mcpSkills?.formerServerOf(inv.name, session.commands.commands)
-  const mcp = session.connection?.mcp
-  if (mcp && !offerOf() && (selected || !session.mcpSkills?.hasCheckedServer(inv.server))) {
+  const generation = () => session.mcpSkills?.generation(inv.server) ?? 0
+  const probe = () => refresh(session, { probeStdioServer: inv.server })
+  let offer: S.McpSkillOffer | undefined
+  let revision = generation()
+  if (selected) {
+    session.mcpSkills ??= new S.ClaudeMcpSkills()
     const ready = await skillTools.boundedRefresh(async (budget) => {
-      if (!selected) {
-        return refresh(session, { probeStdioServer: inv.server })
-      }
-      const rows = await skillTools.skillServerStatus(mcp, inv.server, budget).catch(() => [])
-      const row = rows.find((r) => r.name === inv.server)
-      if (
-        row?.status === 'connected' &&
-        row.config?.type === 'http' &&
-        row.config.url === selected.url
-      ) {
-        await refresh(session, {
-          signal: budget,
-          list: async (server) =>
-            server.transport === 'http' &&
-            server.name === inv.server &&
-            !skillTools.hasExplicitAuthHeader(server.headers)
-              ? { status: 'unauthorized' }
-              : L.mcpSkillsListings.list(server)
-        })
-      }
+      offer = await resolveFirstClaudeSkill(session, inv, selected, meta.account, budget).catch(
+        () => undefined
+      )
     }, signal)
-    if (!ready && selected) {
+    if ((!ready || revision !== generation()) && !isCommand()) {
       throw unavailable()
     }
+  } else {
+    if (session.connection?.mcp && !offerOf() && !session.mcpSkills?.hasCheckedServer(inv.server)) {
+      await skillTools.boundedRefresh(probe, signal)
+    }
+    revision = generation()
+    offer = offerOf()
   }
-  if (session.commands.commands?.some((c) => c.name === inv.name)) {
+  if (isCommand()) {
     return pass()
   }
-  let offer = offerOf()
-  if (!matches(offer)) {
-    throw unavailable()
-  }
-  const generation = session.mcpSkills?.generation
-  const former = offer ? undefined : formerOf()
-  if (former) {
-    throw skillNoLongerOffered(inv.name, former)
-  }
   if (!offer) {
+    if (selected) {
+      throw unavailable()
+    }
+    const former = formerOf()
+    if (former) {
+      throw skillNoLongerOffered(inv.name, former)
+    }
     return pass()
   }
   const load = (current: S.McpSkillOffer) =>
@@ -263,21 +243,15 @@ export async function withClaudeMcpSkill(
     try {
       markdown = await load(offer)
     } catch (firstError) {
-      if (!(firstError instanceof E.McpSkillVerificationError) || signal?.aborted) {
+      if (selected || !(firstError instanceof E.McpSkillVerificationError) || signal?.aborted) {
         throw firstError
       }
       invalidate(offer.server.name)
-      if (
-        session.mcpSkills?.generation !== generation ||
-        !(await skillTools.boundedRefresh(
-          () => refresh(session, { probeStdioServer: inv.server }),
-          signal
-        ))
-      ) {
+      if (generation() !== revision || !(await skillTools.boundedRefresh(probe, signal))) {
         throw unavailable()
       }
       offer = offerOf()
-      if (!offer || !matches(offer) || session.mcpSkills?.generation !== generation) {
+      if (!offer || generation() !== revision) {
         throw skillNoLongerOffered(inv.name, inv.server)
       }
       markdown = await load(offer)
@@ -286,26 +260,48 @@ export async function withClaudeMcpSkill(
     if (signal?.aborted || error instanceof ClaudeDispatchContentError) {
       throw signal?.aborted ? signal.reason : error
     }
+    if (isCommand()) {
+      return pass()
+    }
+    if (selected || offer?.readThroughClaude) {
+      throw unavailable()
+    }
     const reason = error instanceof Error ? error.message : String(error)
     throw skillUnavailable(
       `MCP skill ${inv.name} could not be loaded`,
       `The skill /${inv.name} couldn’t be loaded from ${offer.server.name}: ${reason}`
     )
   }
-  if (
-    offer.readThroughClaude &&
-    (!offerOf()?.readThroughClaude ||
-      !matches(offerOf()) ||
-      session.mcpSkills?.generation !== generation)
-  ) {
-    throw unavailable()
+  if (isCommand()) {
+    return pass()
   }
-  if (!offerOf()) {
+  const loaded = offer
+  const validate = () => {
+    const current = selected ? loaded : offerOf()
+    if (
+      generation() !== revision ||
+      isCommand() ||
+      !current?.readThroughClaude ||
+      current.server.transport !== 'http' ||
+      loaded.server.transport !== 'http' ||
+      current.server.url !== loaded.server.url ||
+      current.entry.description !== loaded.entry.description
+    ) {
+      throw unavailable()
+    }
+  }
+  if (loaded.readThroughClaude) {
+    validate()
+  } else if (!offerOf()) {
     if (formerOf() === undefined) {
       return pass()
     }
-    throw skillNoLongerOffered(inv.name, offer.server.name)
+    throw skillNoLongerOffered(inv.name, loaded.server.name)
   }
-  const text = S.claudeMcpSkillPrompt(offer, markdown, inv.request)
-  return { content: [...content.slice(0, -1), { type: 'text', text }], clientComposed: true }
+  const text = S.claudeMcpSkillPrompt(loaded, markdown, inv.request)
+  return {
+    content: [...content.slice(0, -1), { type: 'text', text }],
+    clientComposed: true,
+    ...(loaded.readThroughClaude ? { validate } : {})
+  }
 }

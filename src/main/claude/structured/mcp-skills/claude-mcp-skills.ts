@@ -111,12 +111,13 @@ export class ClaudeMcpSkills {
   private readonly requestedStdioServers = new Set<string>()
   private readonly checkedServers = new Set<string>()
 
-  get generation() {
-    return this.resets
+  private readonly generations = new Map<string, number>()
+  generation(server: string) {
+    return this.generations.get(server) ?? 0
   }
   hasCheckedServer = (server: string): boolean => this.checkedServers.has(server)
   clearCheckedServer(server: string): void {
-    this.resets += 1
+    this.generations.set(server, ++this.resets)
     this.checkedServers.delete(server)
   }
 
