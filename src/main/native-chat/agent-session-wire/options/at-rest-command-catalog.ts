@@ -10,12 +10,12 @@ import { atRestCommandContextReady } from './at-rest-command-context'
 import { stat } from 'node:fs/promises'
 import { isDefinitiveAbsence } from '../../../../shared/errors/definitive-filesystem-absence'
 import { waitForPromiseWithSignal } from '../../../../shared/concurrency/abort-signal-reason'
-import {
-  type AtRestCommandStamped,
-  rescanIfStampChanged,
-  stampBeforeScan
-} from './at-rest-command-stamp'
-import type { AtRestCommandScan, AtRestCommandSource } from './at-rest-command-source'
+import { rescanIfStampChanged, stampBeforeScan } from './at-rest-command-stamp'
+import type {
+  AtRestCommandEntry as Entry,
+  AtRestCommandScan,
+  AtRestCommandSource
+} from './at-rest-command-source'
 
 export type { AtRestCommandScan, AtRestCommandSource }
 
@@ -28,24 +28,6 @@ const MAX_FAILED_SCANS = 3
 const EVICT_UNREAD_MS = 60 * 60_000
 /** Phones read once per menu; finish within their request timeout. */
 export const AT_REST_COMMANDS_READ_BUDGET_MS = 10_000
-
-type Entry = {
-  key: string
-  workspaceId: string
-  generation: number
-  commands?: AgentSessionSlashCommand[]
-  fromAgent?: boolean
-  /** Failures age the retained answer for earlier retry. */
-  scannedAt: number
-  failures: number
-  scanning: boolean
-  demand?: AtRestCommandDemand
-  attempt?: AbortController
-  lastReadAt: number
-  settled: Set<() => void>
-  stamped?: AtRestCommandStamped
-  restamping?: Promise<void>
-}
 
 /** Cache commands from each resting chat’s launch folder; publish changed scan results. */
 export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommands {
@@ -150,7 +132,15 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
   }
 
   // Folder pins and accounts can expose different skills.
-  private key(record: AgentSessionRecord): string {
+  protected cachedCommands(
+    record: Pick<AgentSessionRecord, 'provider' | 'accountHome' | 'location' | 'launchDirectory'>
+  ) {
+    return this.entries.get(this.key(record))?.commands
+  }
+
+  private key(
+    record: Pick<AgentSessionRecord, 'provider' | 'accountHome' | 'location' | 'launchDirectory'>
+  ): string {
     return JSON.stringify([
       record.provider,
       // A selected account changes through retireContext, not per chat.
@@ -215,6 +205,16 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
     entry.attempt = attempt
     const owns = (): boolean => !this.disposed && this.entries.get(entry.key) === entry
     const isCurrent = (): boolean => owns() && !attempt.signal.aborted
+    let published = false
+    const publish = (commands: AgentSessionSlashCommand[]): void => {
+      if (!isCurrent() || entry.attempt !== attempt) {
+        return
+      }
+      entry.commands = commands
+      published = true
+      entry.settled.forEach((done) => done())
+      this.listeners.forEach((listener) => listener())
+    }
     let staleWhileScanning = false
     const stale = (): void => {
       if (!owns() || entry.demand !== demand) {
@@ -268,7 +268,8 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
           attempt.signal,
           admitted,
           demand,
-          stale
+          stale,
+          publish
         )
       )
       attempt.signal.throwIfAborted()
@@ -287,13 +288,11 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
             return
           }
           entry.fromAgent = fromAgent
-          if (JSON.stringify(commands) === JSON.stringify(entry.commands)) {
+          if (!published && JSON.stringify(commands) === JSON.stringify(entry.commands)) {
             return
           }
           entry.commands = commands
-          for (const listener of this.listeners) {
-            listener()
-          }
+          this.listeners.forEach((listener) => listener())
         },
         (error: unknown) => {
           if (!owns()) {

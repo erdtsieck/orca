@@ -6,20 +6,14 @@ import {
 import { ClaudeSlashCommandCatalog } from './claude-slash-command-catalog'
 import { readClaudeControlResponses } from '../sdk-transport/claude-control-responses'
 import type { ClaudeCliLaunch } from '../cli-capabilities/claude-cli-flag-support'
-
-const REQUEST_ID = 'orca-command-discovery'
-
-// initialize lists the live chat command surface without spending an API turn.
-const CLAUDE_COMMAND_LIST_STDIN = `${JSON.stringify({
-  type: 'control_request',
-  request_id: REQUEST_ID,
-  request: { subtype: 'initialize' }
-})}\n`
+import { ClaudeKeptAgentQuery } from '../relay/claude-kept-agent-query'
+import { discoverClaudeToolSkills } from './claude-at-rest-skill-tools'
 
 export type ClaudeCommandCatalogProbe = (request: {
   cwd: string
   accountHomePath: string
   signal?: AbortSignal
+  publish?: (commands: AgentSessionSlashCommand[]) => void
   isCurrent?: () => boolean
   /** The chat's discovery flags, so the list matches what its launch would load. */
   discovery?: (launch: ClaudeCliLaunch) => Promise<readonly string[]>
@@ -28,27 +22,54 @@ export type ClaudeCommandCatalogProbe = (request: {
 export function createClaudeCommandCatalogProbe(
   deps: ClaudeModelCatalogProbeDeps
 ): ClaudeCommandCatalogProbe {
-  return async ({ cwd, accountHomePath, isCurrent, signal, discovery }) => {
-    const stdout = await runClaudeListing(deps, {
-      accountHomePath,
-      cwd,
-      ...(discovery ? { discovery } : {}),
-      stdin: CLAUDE_COMMAND_LIST_STDIN,
-      site: 'claude-command-catalog-probe',
-      isCurrent,
-      signal
-    })
-    const commands = readInitializeCommands(stdout)
+  return async ({ cwd, accountHomePath, isCurrent, signal, discovery, publish }) => {
+    let query: ClaudeKeptAgentQuery | undefined
+    let commands: AgentSessionSlashCommand[] | undefined
+    let remainder = ''
+    try {
+      await runClaudeListing(deps, {
+        accountHomePath,
+        cwd,
+        discovery,
+        site: 'claude-command-catalog-probe',
+        isCurrent,
+        signal,
+        controls: (env, args) => ({
+          onOutput: (chunk) => {
+            const lines = (remainder + chunk).split('\n')
+            remainder = lines.pop() ?? ''
+            readClaudeControlResponses(lines.join('\n'), undefined, (frame) =>
+              query?.observe(frame)
+            )
+          },
+          partialOutput: { ready: () => !!commands?.length, timeoutMs: 8_000 },
+          exchange: async (write) => {
+            const cli = new ClaudeKeptAgentQuery(async (line) => write(line), undefined)
+            query = cli
+            const init = (await cli.request({ subtype: 'initialize' })).response
+            const base = new ClaudeSlashCommandCatalog(undefined, init).commands
+            if (!base?.length) {
+              return
+            }
+            commands = base
+            publish?.(base)
+            if (!args.some((arg) => /^--(?:settings|strict-mcp-config)(?:=|$)/.test(arg))) {
+              const rows = await discoverClaudeToolSkills(cli, init, cwd, env)
+              const seen = new Set(base.map((c) => c.name))
+              commands = [...base, ...rows.filter((row) => !seen.has(row.name))]
+            }
+          }
+        })
+      })
+    } catch {
+      // Neither failedExit nor a CLI diagnostic may expose a control request or server config.
+      signal?.throwIfAborted()
+    } finally {
+      query?.close()
+    }
     if (!commands?.length) {
-      throw new Error('claude listed no commands')
+      throw new Error('Claude listed no commands')
     }
     return commands
   }
-}
-
-function readInitializeCommands(stdout: string): AgentSessionSlashCommand[] | undefined {
-  const initialization = readClaudeControlResponses(stdout).get(REQUEST_ID)
-  return initialization === undefined
-    ? undefined
-    : new ClaudeSlashCommandCatalog(undefined, initialization).commands
 }

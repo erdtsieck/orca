@@ -22,6 +22,7 @@ export type ClaudeMcpSkillsSources = {
   settings: () => Promise<unknown>
   account: () => Promise<unknown>
   oauthMetadata?: () => Promise<ClaudeOAuthMetadata>
+  viaClaude?: ReadonlySet<string>
   listThroughClaude?: (row: McpServerStatus, settings: unknown) => Promise<ClaudeToolSkills | null>
   list: (server: McpSkillsServer) => Promise<McpSkillsListing>
   resolveStdio?: (row: McpServerStatus) => McpSkillsServer | null
@@ -45,7 +46,7 @@ const httpServerOf = (row: McpServerStatus): McpSkillsServer | null => {
     : null
 }
 
-function mcpSkillsPolicy(settings: unknown, account: unknown, rawPlanType?: string) {
+export function mcpSkillsPolicy(settings: unknown, account: unknown, rawPlanType?: string) {
   const root = record(settings)
   const acct = record(account)
   if (!root || root.withheld === true || !Array.isArray(root.sources) || !acct) {
@@ -111,6 +112,9 @@ export class ClaudeMcpSkills {
   private readonly requestedStdioServers = new Set<string>()
   private readonly checkedServers = new Set<string>()
 
+  get generation() {
+    return this.resets
+  }
   hasCheckedServer = (server: string): boolean => this.checkedServers.has(server)
   clearCheckedServer(server: string): void {
     this.resets += 1
@@ -191,14 +195,17 @@ export class ClaudeMcpSkills {
         : []
     const listings = await Promise.all(
       servers.map(async (row) => {
-        const wanted = isStdio(row) && this.requestedStdioServers.has(row.name)
+        const mediated = sources.viaClaude?.has(row.name)
+        const wanted = !mediated && isStdio(row) && this.requestedStdioServers.has(row.name)
         const server =
           row.status === 'connected'
             ? (httpServerOf(row) ?? (wanted ? (sources.resolveStdio?.(row) ?? null) : null))
             : null
-        let listing: McpSkillsListing | ClaudeToolSkills | null = null
-        if (server?.transport === 'http' && usesClaudeManagedOAuth(server)) {
-          listing = (await sources.listThroughClaude?.(row, config).catch(() => null)) ?? {
+        let listing: McpSkillsListing | ClaudeToolSkills | { status: 'retry' } | null = null
+        if (server?.transport === 'http' && (mediated || usesClaudeManagedOAuth(server))) {
+          listing = (await sources
+            .listThroughClaude?.(row, config)
+            .catch(() => ({ status: 'retry' as const }))) ?? {
             status: 'unauthorized'
           }
         } else if (server) {
@@ -214,9 +221,11 @@ export class ClaudeMcpSkills {
           ? MCP_SKILL_NOTICES.connecting
           : http && row.status === 'needs-auth'
             ? MCP_SKILL_NOTICES.needsSignIn
-            : listing?.status === 'unauthorized'
-              ? MCP_SKILL_NOTICES.signInNotShared
-              : null
+            : listing?.status === 'retry'
+              ? 'Claude could not list these skills. Reopen / to try again.'
+              : listing?.status === 'unauthorized'
+                ? MCP_SKILL_NOTICES.signInNotShared
+                : null
       if (notice) {
         const item = { name: `${row.name}:`, kind: 'skill' as const, description: notice }
         rows.push({ ...item, unavailableReason: notice, mcp: true })
@@ -246,7 +255,7 @@ export class ClaudeMcpSkills {
       if (!isStdio(row)) {
         this.requestedStdioServers.delete(row.name)
       }
-      if (row.status !== 'connected') {
+      if (row.status !== 'connected' || listing?.status === 'retry') {
         this.checkedServers.delete(row.name)
       } else if (!isStdio(row) || wanted) {
         if (listing?.status !== 'listed') {

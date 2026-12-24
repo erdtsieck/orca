@@ -37,6 +37,15 @@ export type ClaudeAtRestCommandsDeps = {
 
 /** Probe Claude for at-rest commands; fall back to account/workspace command folders and skills. */
 export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
+  offeredSkills(launch: Pick<AgentSessionRecord, 'accountHome' | 'location' | 'launchDirectory'>) {
+    const commands = this.cachedCommands({ ...launch, provider: 'claude' })
+    return new Set(
+      commands
+        ?.filter((c) => c.kind === 'skill' && c.mcp && !c.unavailableReason)
+        .map((c) => c.name)
+    )
+  }
+
   constructor(deps: ClaudeAtRestCommandsDeps) {
     const probes = new PrioritySemaphore(MAX_PROBES_RUNNING)
     super({
@@ -47,8 +56,8 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
         isLegacyAgentSessionAccountHome(record.accountHome),
       resolveWorkspacePath: deps.resolveWorkspacePath,
       ...(deps.resolveAccountHome ? { resolveAccountHome: deps.resolveAccountHome } : {}),
-      scan: (record, cwd, isCurrent, _generation, signal, admitted, demand) =>
-        scanClaudeAtRest(deps, probes, record, cwd, isCurrent, signal, admitted, demand),
+      scan: (record, cwd, isCurrent, _generation, signal, admitted, demand, _stale, publish) =>
+        scanClaudeAtRest(deps, probes, record, cwd, isCurrent, signal, admitted, demand, publish),
       ...(deps.now ? { now: deps.now } : {})
     })
   }
@@ -62,7 +71,8 @@ async function scanClaudeAtRest(
   isCurrent: () => boolean,
   signal: AbortSignal,
   admitted: () => void,
-  demand: AtRestCommandDemand
+  demand: AtRestCommandDemand,
+  publish: (commands: AgentSessionSlashCommand[]) => void
 ): Promise<AtRestCommandScan> {
   const account = requireLegacyAgentSessionAccountHome(record.accountHome).path
   const { discovery } = deps
@@ -77,6 +87,7 @@ async function scanClaudeAtRest(
         commands: await deps.probe({
           cwd,
           accountHomePath: account,
+          publish,
           isCurrent,
           signal,
           ...(discovery

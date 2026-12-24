@@ -289,3 +289,15 @@ describe('ClaudeMcpSkills policy, concurrency & namespacing', () => {
     )
   })
 })
+
+it('never sends a selected first skill as ordinary text if the connection failed', async () => {
+  const chat = sessionOf(
+    undefined,
+    '2.1.357',
+    connOf(async () => [http(T, 'failed')])
+  )
+  chat.atRestMcpSkills = new Set(['team-skills:check'])
+  await expect(
+    M.withClaudeMcpSkill(chat, [{ type: 'text', text: '/team-skills:check' }])
+  ).rejects.toBeInstanceOf(ClaudeDispatchContentError)
+})

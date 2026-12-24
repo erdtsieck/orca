@@ -1,3 +1,5 @@
+import { setTimeout as delay } from 'node:timers/promises'
+import { waitForPromiseWithSignal } from '../../../../shared/concurrency/abort-signal-reason'
 import type { McpServerStatus } from '@anthropic-ai/claude-agent-sdk'
 import { withTimeout } from '../../../../shared/concurrency/promise-timeout-fallback'
 import { assertJsonTextStructureWithinLimits } from '../../../../shared/json-stream/json-text-structure-limit'
@@ -41,19 +43,22 @@ export type ClaudeToolSkills = {
 }
 
 // A command refresh can run unattended. A server's read-only hint alone isn't consent.
-function allowedListing(settings: unknown, tool: string): boolean {
+export function allowedListings(settings: unknown): Set<string> {
   const sources = record(settings)?.sources
-  return (
-    Array.isArray(sources) &&
-    sources.some((source) => {
-      const row = record(source)
-      if (row?.source !== 'userSettings' && row?.source !== 'flagSettings') {
-        return false
+  const allowed = new Set<string>()
+  for (const source of Array.isArray(sources) ? sources : []) {
+    const row = record(source)
+    if (row?.source !== 'userSettings' && row?.source !== 'flagSettings') {
+      continue
+    }
+    const allow = record(record(row.settings)?.permissions)?.allow
+    for (const rule of Array.isArray(allow) ? allow : []) {
+      if (typeof rule === 'string' && /^mcp__[a-zA-Z0-9_-]+__list_skills$/.test(rule)) {
+        allowed.add(rule)
       }
-      const allow = record(record(row.settings)?.permissions)?.allow
-      return Array.isArray(allow) && allow.includes(tool)
-    })
-  )
+    }
+  }
+  return allowed
 }
 
 async function supportsSkillTools(mcp: ClaudeMcpControls, row: McpServerStatus) {
@@ -108,23 +113,65 @@ function parseSkills(text: string): McpSkillEntry[] | null {
   return [...entries.values()]
 }
 
+export async function boundedRefresh(
+  start: (budget: AbortSignal) => Promise<void>,
+  signal?: AbortSignal
+) {
+  const timeout = AbortSignal.timeout(3_000)
+  const budget = signal ? AbortSignal.any([signal, timeout]) : timeout
+  try {
+    await waitForPromiseWithSignal(start(budget), budget)
+    return true
+  } catch (error) {
+    if (signal?.aborted || !timeout.aborted) {
+      throw error
+    }
+    return false
+  }
+}
+
+export async function skillServerStatus(
+  mcp: ClaudeMcpControls,
+  server?: string,
+  signal?: AbortSignal
+) {
+  const index = claudeMcpToolIndex(mcp)
+  for (;;) {
+    signal?.throwIfAborted()
+    const rows = await index.refresh()
+    signal?.throwIfAborted()
+    if (
+      !server ||
+      !signal ||
+      (rows.find((row) => row.name === server)?.status ?? 'pending') !== 'pending'
+    ) {
+      return rows
+    }
+    await delay(150, undefined, { signal })
+  }
+}
+
 export async function listClaudeToolSkills(
   mcp: ClaudeMcpControls,
   row: McpServerStatus,
-  settings: unknown
+  settings: unknown,
+  budget?: AbortSignal
 ): Promise<ClaudeToolSkills | null> {
   const list = claudeMcpToolName(row.name, 'list_skills')
   if (
     !['user', 'dynamic'].includes(row.source ?? row.scope ?? '') ||
-    !allowedListing(settings, list) ||
+    !allowedListings(settings).has(list) ||
     !(await supportsSkillTools(mcp, row))
   ) {
     return null
   }
-  const text = textOf(await withTimeout(mcp.callTool(list, {}), 15_000, null), 1024 * 1024)
+  const timeout = AbortSignal.timeout(15_000)
+  const signal = budget ? AbortSignal.any([budget, timeout]) : timeout
+  signal.throwIfAborted()
+  const text = textOf(await withTimeout(mcp.callTool(list, {}, signal), 15_000, null), 1024 * 1024)
   const skills = text && parseSkills(text)
   if (!skills) {
-    return null
+    throw new Error('Claude could not list the skills.')
   }
   return {
     status: 'listed',
@@ -147,7 +194,7 @@ export async function listClaudeToolSkills(
       }
       signal?.throwIfAborted()
       const result = await mcp
-        .callTool(claudeMcpToolName(row.name, 'get_skill'), { name: entry.name })
+        .callTool(claudeMcpToolName(row.name, 'get_skill'), { name: entry.name }, signal)
         .catch(() => null)
       const markdown = textOf(result, MAX_SKILL_MD_BYTES)
       if (!markdown) {

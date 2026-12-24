@@ -186,6 +186,9 @@ export function createClaudeSessionPublication(input: {
       childWork: new ClaudeChildWorkDecoder(input.translator?.taskInvocations),
       // An unread catalog is unavailable, not empty.
       commands: new ClaudeSlashCommandCatalog(),
+      atRestMcpSkills: input.request.launch
+        ? input.deps.atRestCommands?.offeredSkills(input.request.launch)
+        : undefined,
       dispatchSequence: 0,
       latestReadDispatchSequence: 0,
       optionMutationSequence: 0,
