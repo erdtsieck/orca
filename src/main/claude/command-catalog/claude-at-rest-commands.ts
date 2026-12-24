@@ -26,6 +26,7 @@ import { isNativeChatSkillForAgent } from '../../../shared/native-chat/input/com
 const MAX_PROBES_RUNNING = 2
 
 export type ClaudeAtRestCommandsDeps = {
+  sessionExists?: (id: string) => boolean
   resolveWorkspacePath: (workspaceId: string) => Promise<string>
   /** A resting chat's next start follows the selected account, not the one it was created on. */
   resolveAccountHome?: () => Promise<AgentSessionAccountHome>
@@ -36,18 +37,57 @@ export type ClaudeAtRestCommandsDeps = {
   discover?: typeof discoverSkills
 }
 
+type SkillOffers = Map<string, { url: string; description: string } | null>
+
 /** Probe Claude for at-rest commands; fall back to account/workspace command folders and skills. */
 export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
-  offeredSkills(launch: Pick<AgentSessionRecord, 'accountHome' | 'location' | 'launchDirectory'>) {
-    const commands = this.cachedCommands({ ...launch, provider: 'claude' })
-    const offers = new Map<string, { url: string; description: string }>()
-    for (const command of commands ?? []) {
+  private readonly shown = new Map<string, SkillOffers>()
+  private readonly sessionExists?: (id: string) => boolean
+  private nextSweep = 64
+  private readonly lastRead = new WeakMap<SkillOffers, WeakRef<AgentSessionSlashCommand[]>>()
+
+  // Drafts hold slash text. If two offers could have produced it, refuse to guess.
+  protected override commandsFor(
+    record: AgentSessionRecord,
+    commands?: AgentSessionSlashCommand[]
+  ) {
+    const id = record.sessionId
+    const saved = this.shown.get(id)
+    if (!commands || (saved?.size && this.lastRead.get(saved)?.deref() === commands)) {
+      return commands
+    }
+    const offers: SkillOffers = saved ?? new Map()
+    for (const command of commands) {
       const url = skillOrigins.get(command)
-      if (url && command.description) {
-        offers.set(command.name, { url, description: command.description })
+      const description = command.description
+      if (!url || !description) {
+        continue
+      }
+      const previous = offers.get(command.name)
+      if (previous === undefined) {
+        offers.set(command.name, { url, description })
+      } else if (previous && (previous.url !== url || previous.description !== description)) {
+        offers.set(command.name, null)
       }
     }
-    return offers
+    if (offers.size) {
+      this.lastRead.set(offers, new WeakRef(commands))
+      this.shown.set(id, offers)
+      if (this.shown.size >= this.nextSweep) {
+        for (const [chat, shown] of this.shown) {
+          if (!shown.size || this.sessionExists?.(chat) === false) {
+            this.shown.delete(chat)
+          }
+        }
+        this.nextSweep = this.shown.size + 64
+      }
+    }
+    return commands
+  }
+
+  // Dispatch clears this chat’s bindings only after a successful write.
+  offeredSkills(sessionId: string): SkillOffers | undefined {
+    return this.shown.get(sessionId)
   }
 
   constructor(deps: ClaudeAtRestCommandsDeps) {
@@ -64,6 +104,7 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
         scanClaudeAtRest(deps, probes, record, cwd, isCurrent, signal, admitted, demand, publish),
       ...(deps.now ? { now: deps.now } : {})
     })
+    this.sessionExists = deps.sessionExists
   }
 }
 

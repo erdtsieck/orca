@@ -135,6 +135,13 @@ export class ClaudeMcpSkills {
   offerFor = (name: string, base: readonly AgentSessionSlashCommand[] | undefined) =>
     base?.some((c) => c.name === name) ? undefined : this.offers.get(name)
 
+  retainFirstOffer(name: string, offer: McpSkillOffer): void {
+    if (!this.offers.has(name)) {
+      this.offers.set(name, offer)
+      this.offeredServers.set(name, offer.server.name)
+    }
+  }
+
   formerServerOf = (name: string, base: readonly AgentSessionSlashCommand[] | undefined) =>
     this.offers.has(name) || base?.some((c) => c.name === name)
       ? undefined

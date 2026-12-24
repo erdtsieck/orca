@@ -18,11 +18,6 @@ import type {
 } from './at-rest-command-source'
 
 export type { AtRestCommandScan, AtRestCommandSource }
-type CommandLocation = Pick<
-  AgentSessionRecord,
-  'provider' | 'accountHome' | 'location' | 'launchDirectory'
->
-
 /** Running chats supply their own lists; rescan resting folders/accounts after this TTL. */
 export const AT_REST_COMMANDS_TTL_MS = 5 * 60_000
 /** Retry failures before the full TTL can hide commands, but only a few times: a folder that never answers would rescan forever. */
@@ -77,12 +72,12 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
   }
 
   read = (record: AgentSessionRecord): AgentSessionSlashCommand[] | undefined =>
-    this.readEntry(record)?.commands
+    this.commandsFor(record, this.readEntry(record)?.commands)
 
   snapshot = (record: AgentSessionRecord) => {
     const entry = this.source.accepts(record) ? this.entries.get(this.key(record)) : undefined
     return {
-      commands: entry?.commands,
+      commands: this.commandsFor(record, entry?.commands),
       commandsPending: entry?.scanning ?? false,
       retryableFailure:
         entry !== undefined &&
@@ -125,7 +120,7 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
         })
       }
       if (this.entries.get(entry.key) === entry) {
-        return entry.commands
+        return this.commandsFor(record, entry.commands)
       }
       if (this.disposed || Date.now() >= deadline) {
         return undefined
@@ -138,12 +133,12 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
     return () => this.listeners.delete(listener)
   }
 
-  // Folder pins and accounts can expose different skills.
-  protected cachedCommands(record: CommandLocation) {
-    return this.entries.get(this.key(record))?.commands
+  protected commandsFor(_record: AgentSessionRecord, commands?: AgentSessionSlashCommand[]) {
+    return commands
   }
 
-  private key(record: CommandLocation): string {
+  // Folder pins and accounts can expose different skills.
+  private key(record: AgentSessionRecord): string {
     return JSON.stringify([
       record.provider,
       // A selected account changes through retireContext, not per chat.

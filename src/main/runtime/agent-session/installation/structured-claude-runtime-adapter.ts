@@ -106,6 +106,7 @@ export function createStructuredClaudeRuntimeAdapter(
   }
   return new ClaudeStructuredSessionAdapter({
     atRestCommands: new ClaudeAtRestCommandCatalog({
+      sessionExists: (id) => store.getRecord(id) !== null,
       resolveWorkspacePath: deps.resolveWorkspacePath,
       ...(deps.resolveAccountHome ? { resolveAccountHome: deps.resolveAccountHome } : {}),
       ...(deps.atRestCommandProbe ? { probe: deps.atRestCommandProbe } : {}),

@@ -191,12 +191,15 @@ export async function withClaudeMcpSkill(
       'MCP skill could not be loaded',
       `Claude couldn’t load /${inv.name}. Check /mcp and try again.`
     )
+  if (selected === null) {
+    throw unavailable()
+  }
   const meta = await waitForPromiseWithSignal(readClaudeInitMeta(session), signal)
   if (!claudeVersionReaches(meta.version, CLIENT_COMPOSED_MIN_VER)) {
-    if (selected && !isCommand()) {
-      throw unavailable()
+    if (!selected || isCommand()) {
+      return pass()
     }
-    return pass()
+    throw unavailable()
   }
   const offerOf = () => session.mcpSkills?.offerFor(inv.name, session.commands.commands)
   const formerOf = () => session.mcpSkills?.formerServerOf(inv.name, session.commands.commands)
@@ -207,9 +210,8 @@ export async function withClaudeMcpSkill(
   if (selected) {
     session.mcpSkills ??= new S.ClaudeMcpSkills()
     const ready = await skillTools.boundedRefresh(async (budget) => {
-      offer = await resolveFirstClaudeSkill(session, inv, selected, meta.account, budget).catch(
-        () => undefined
-      )
+      const pending = resolveFirstClaudeSkill(session, inv, selected, meta.account, budget)
+      offer = await pending.catch(() => undefined)
     }, signal)
     if ((!ready || revision !== generation()) && !isCommand()) {
       throw unavailable()
@@ -233,6 +235,9 @@ export async function withClaudeMcpSkill(
       throw skillNoLongerOffered(inv.name, former)
     }
     return pass()
+  }
+  if (selected) {
+    session.mcpSkills?.retainFirstOffer(inv.name, offer)
   }
   const load = (current: S.McpSkillOffer) =>
     current.readThroughClaude
@@ -277,7 +282,7 @@ export async function withClaudeMcpSkill(
   }
   const loaded = offer
   const validate = () => {
-    const current = selected ? loaded : offerOf()
+    const current = offerOf()
     if (
       generation() !== revision ||
       isCommand() ||
