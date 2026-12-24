@@ -10,6 +10,7 @@ import {
 import type { AgentSessionSlashCommand } from '../../../shared/agent-session/agent-session-wire'
 import { structuredSlashCommands } from '../../../shared/agent-session/view/structured-agent-session-slash-menu'
 import type { discoverSkills } from '../../skills/discovery/skill-native-discovery'
+import { MCP_SKILL_NOTICES } from '../../../shared/native-chat/input/composer/native-chat-reported-skill'
 import { skillOrigins } from './claude-at-rest-skill-tools'
 import { scanClaudeCommandFolders } from './claude-command-folder-scan'
 import { supportsClaudeStructuredLocation } from '../structured/launch/claude-structured-location-support'
@@ -44,7 +45,10 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
   private readonly shown = new Map<string, SkillOffers>()
   private readonly sessionExists?: (id: string) => boolean
   private nextSweep = 64
-  private readonly lastRead = new WeakMap<SkillOffers, WeakRef<AgentSessionSlashCommand[]>>()
+  private readonly lastRead = new WeakMap<
+    SkillOffers,
+    WeakMap<AgentSessionSlashCommand[], AgentSessionSlashCommand[]>
+  >()
 
   // Drafts hold slash text. If two offers could have produced it, refuse to guess.
   protected override commandsFor(
@@ -53,8 +57,12 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
   ) {
     const id = record.sessionId
     const saved = this.shown.get(id)
-    if (!commands || (saved?.size && this.lastRead.get(saved)?.deref() === commands)) {
+    if (!commands) {
       return commands
+    }
+    const cached = saved?.size && this.lastRead.get(saved)?.get(commands)
+    if (cached) {
+      return cached
     }
     const offers: SkillOffers = saved ?? new Map()
     for (const command of commands) {
@@ -70,8 +78,16 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
         offers.set(command.name, null)
       }
     }
+    let result = commands
     if (offers.size) {
-      this.lastRead.set(offers, new WeakRef(commands))
+      if (commands.some((c) => skillOrigins.has(c) && offers.get(c.name) === null)) {
+        result = commands.map((c) =>
+          skillOrigins.has(c) && offers.get(c.name) === null
+            ? { ...c, unavailableReason: MCP_SKILL_NOTICES.changed }
+            : c
+        )
+      }
+      this.lastRead.set(offers, new WeakMap([[commands, result]]))
       this.shown.set(id, offers)
       if (this.shown.size >= this.nextSweep) {
         for (const [chat, shown] of this.shown) {
@@ -82,7 +98,7 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
         this.nextSweep = this.shown.size + 64
       }
     }
-    return commands
+    return result
   }
 
   // Dispatch clears this chat’s bindings only after a successful write.

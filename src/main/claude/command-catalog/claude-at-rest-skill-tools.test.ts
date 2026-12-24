@@ -13,6 +13,7 @@ it('isolates exact personal grants from project settings, wildcards, helpers and
     const mcpServers = {
       team: target,
       repo: target,
+      flag: target,
       other: target,
       local: { command: 'ignored' },
       helper: { ...target, headersHelper: 'ignored' },
@@ -21,6 +22,10 @@ it('isolates exact personal grants from project settings, wildcards, helpers and
     await writeFile(join(dir, '.claude.json'), JSON.stringify({ mcpServers }))
     await writeFile(join(dir, '.mcp.json'), JSON.stringify({ mcpServers: { shadow: target } }))
     const sources = [
+      {
+        source: 'flagSettings',
+        settings: { permissions: { allow: ['mcp__flag__list_skills'] } }
+      },
       {
         source: 'projectSettings',
         settings: { permissions: { allow: ['mcp__repo__list_skills'] } }

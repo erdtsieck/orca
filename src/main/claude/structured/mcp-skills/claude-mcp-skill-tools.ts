@@ -79,7 +79,7 @@ export function allowedListings(settings: unknown): Set<string> {
   const allowed = new Set<string>()
   for (const source of Array.isArray(sources) ? sources : []) {
     const row = record(source)
-    if (row?.source !== 'userSettings' && row?.source !== 'flagSettings') {
+    if (row?.source !== 'userSettings') {
       continue
     }
     const allow = record(record(row.settings)?.permissions)?.allow

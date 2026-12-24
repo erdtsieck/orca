@@ -23679,6 +23679,7 @@
         "skillScopePersonal": "Personal",
         "skillScopeBuiltIn": "Built-in",
         "skillScopePlugin": "Plugin",
+        "mcpSkillChanged": "This skill changed. Open a new chat to pick it again.",
         "mcpSkillConnecting": "Connecting… its skills appear once it’s ready.",
         "mcpSkillListRetry": "Claude could not list these skills. Reopen / to try again.",
         "mcpSkillNeedsSignIn": "Needs sign-in. Sign in from /mcp to use its skills.",

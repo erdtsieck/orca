@@ -255,7 +255,14 @@ export class ClaudeMcpSkills {
       for (const name of this.retained) {
         const offer = this.offers.get(name)
         const server = servers.find((r) => r.name === offer?.server.name)
-        if (offer?.readThroughClaude && (!server || server.status === 'pending')) {
+        if (
+          offer?.readThroughClaude &&
+          offer.server.transport === 'http' &&
+          (!server ||
+            (server.status === 'pending' &&
+              server.config?.type === 'http' &&
+              server.config.url === offer.server.url))
+        ) {
           offers.set(name, offer)
         }
       }
