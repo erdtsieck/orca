@@ -23680,6 +23680,7 @@
         "skillScopeBuiltIn": "Built-in",
         "skillScopePlugin": "Plugin",
         "mcpSkillConnecting": "Connecting… its skills appear once it’s ready.",
+        "mcpSkillListRetry": "Claude could not list these skills. Reopen / to try again.",
         "mcpSkillNeedsSignIn": "Needs sign-in. Sign in from /mcp to use its skills.",
         "mcpSkillSignInNotShared": "Chat can’t check this server for skills: Claude Code holds its sign-in.",
         "localAttachmentUnsupported": "Local attachments are not available for remote sessions.",

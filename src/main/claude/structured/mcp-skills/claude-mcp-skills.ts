@@ -22,7 +22,6 @@ export type ClaudeMcpSkillsSources = {
   settings: () => Promise<unknown>
   account: () => Promise<unknown>
   oauthMetadata?: () => Promise<ClaudeOAuthMetadata>
-  viaClaude?: ReadonlySet<string>
   listThroughClaude?: (row: McpServerStatus, settings: unknown) => Promise<ClaudeToolSkills | null>
   list: (server: McpSkillsServer) => Promise<McpSkillsListing>
   resolveStdio?: (row: McpServerStatus) => McpSkillsServer | null
@@ -195,14 +194,13 @@ export class ClaudeMcpSkills {
         : []
     const listings = await Promise.all(
       servers.map(async (row) => {
-        const mediated = sources.viaClaude?.has(row.name)
-        const wanted = !mediated && isStdio(row) && this.requestedStdioServers.has(row.name)
+        const wanted = isStdio(row) && this.requestedStdioServers.has(row.name)
         const server =
           row.status === 'connected'
             ? (httpServerOf(row) ?? (wanted ? (sources.resolveStdio?.(row) ?? null) : null))
             : null
         let listing: McpSkillsListing | ClaudeToolSkills | { status: 'retry' } | null = null
-        if (server?.transport === 'http' && (mediated || usesClaudeManagedOAuth(server))) {
+        if (server?.transport === 'http' && usesClaudeManagedOAuth(server)) {
           listing = (await sources
             .listThroughClaude?.(row, config)
             .catch(() => ({ status: 'retry' as const }))) ?? {
@@ -222,7 +220,7 @@ export class ClaudeMcpSkills {
           : http && row.status === 'needs-auth'
             ? MCP_SKILL_NOTICES.needsSignIn
             : listing?.status === 'retry'
-              ? 'Claude could not list these skills. Reopen / to try again.'
+              ? MCP_SKILL_NOTICES.retry
               : listing?.status === 'unauthorized'
                 ? MCP_SKILL_NOTICES.signInNotShared
                 : null

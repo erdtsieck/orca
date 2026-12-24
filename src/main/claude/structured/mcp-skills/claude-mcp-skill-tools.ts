@@ -15,7 +15,7 @@ import type { ClaudeMcpOAuthEntry } from '../../../rate-limits/providers/claude/
 import type { ClaudeMcpControls } from '../../sdk-transport/claude-agent-sdk-control-requests'
 import { claudeMcpToolIndex, claudeMcpToolName } from '../mcp-apps/claude-mcp-tool-index'
 
-const hasExplicitAuthHeader = (headers: Record<string, string>) =>
+export const hasExplicitAuthHeader = (headers: Record<string, string>) =>
   Object.entries(headers).some(([k, v]) => k.toLowerCase() === 'authorization' && v.trim() !== '')
 export function createClaudeManagedOAuthMatcher(
   entries: readonly ClaudeMcpOAuthEntry[] | undefined
@@ -132,19 +132,15 @@ export async function boundedRefresh(
 
 export async function skillServerStatus(
   mcp: ClaudeMcpControls,
-  server?: string,
-  signal?: AbortSignal
+  server: string,
+  signal: AbortSignal
 ) {
   const index = claudeMcpToolIndex(mcp)
   for (;;) {
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     const rows = await index.refresh()
-    signal?.throwIfAborted()
-    if (
-      !server ||
-      !signal ||
-      (rows.find((row) => row.name === server)?.status ?? 'pending') !== 'pending'
-    ) {
+    signal.throwIfAborted()
+    if ((rows.find((row) => row.name === server)?.status ?? 'pending') !== 'pending') {
       return rows
     }
     await delay(150, undefined, { signal })

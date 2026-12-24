@@ -296,7 +296,9 @@ it('never sends a selected first skill as ordinary text if the connection failed
     '2.1.357',
     connOf(async () => [http(T, 'failed')])
   )
-  chat.atRestMcpSkills = new Set(['team-skills:check'])
+  chat.atRestMcpSkills = new Map([
+    ['team-skills:check', { url: 'https://example.invalid/mcp', description: 'Check a draft' }]
+  ])
   await expect(
     M.withClaudeMcpSkill(chat, [{ type: 'text', text: '/team-skills:check' }])
   ).rejects.toBeInstanceOf(ClaudeDispatchContentError)

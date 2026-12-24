@@ -1,5 +1,5 @@
 import type { AgentSessionSlashCommand } from '../../../shared/agent-session/agent-session-wire'
-import { record } from '../../mcp-skills/mcp-skill-entries'
+import { record, stringRecord } from '../../mcp-skills/mcp-skill-entries'
 import type { ClaudeKeptAgentQuery } from '../relay/claude-kept-agent-query'
 import { createClaudeControlSurface } from '../sdk-transport/claude-agent-sdk-control-requests'
 import {
@@ -10,9 +10,13 @@ import { claudeMcpToolIndex, claudeMcpToolName } from '../structured/mcp-apps/cl
 import { mcpSkillsPolicy } from '../structured/mcp-skills/claude-mcp-skills'
 import {
   allowedListings,
+  hasExplicitAuthHeader,
   listClaudeToolSkills
 } from '../structured/mcp-skills/claude-mcp-skill-tools'
 import { claudeUserPromptServers } from './claude-user-mcp-prompts'
+
+// Keep the endpoint on the host. Menu rows cross the wire.
+export const skillOrigins = new WeakMap<AgentSessionSlashCommand, string>()
 
 export async function discoverClaudeToolSkills(
   cli: ClaudeKeptAgentQuery,
@@ -58,14 +62,19 @@ export async function discoverClaudeToolSkills(
       ) {
         return []
       }
+      const url = row.config.url
       const listing = await listClaudeToolSkills(mcp, row, settings).catch(() => null)
       return (
-        listing?.skills.map(({ name, description }) => ({
-          name: `${row.name}:${name}`,
-          description,
-          kind: 'skill' as const,
-          mcp: true as const
-        })) ?? []
+        listing?.skills.map(({ name, description }) => {
+          const item: AgentSessionSlashCommand = {
+            name: `${row.name}:${name}`,
+            description,
+            kind: 'skill',
+            mcp: true
+          }
+          skillOrigins.set(item, url)
+          return item
+        }) ?? []
       )
     })
   )
@@ -80,7 +89,8 @@ export async function claudeSkillServers(cwd: string, env: NodeJS.ProcessEnv, se
   const targets = await claudeUserPromptServers(cwd, env)
   return Object.fromEntries(
     Object.entries(targets).filter(
-      ([name]) =>
+      ([name, target]) =>
+        !hasExplicitAuthHeader(stringRecord(record(target)?.headers)) &&
         /^[a-zA-Z0-9_-]+$/.test(name) &&
         !name.includes('__') &&
         grants.has(claudeMcpToolName(name, 'list_skills'))

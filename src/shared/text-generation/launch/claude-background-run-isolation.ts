@@ -98,6 +98,15 @@ function isCompletedRefusal(
   )
 }
 
+export function claudeRefusedListingFlags(
+  failure: ClaudeBackgroundFailedExit | undefined
+): boolean {
+  return isCompletedRefusal(failure, (f) => f.stderr, [
+    TOOL_POLICY_REFUSAL,
+    SESSION_PERSISTENCE_REFUSAL
+  ])
+}
+
 function isEnterpriseRefusal(failure: ClaudeBackgroundFailedExit | undefined): boolean {
   return isCompletedRefusal(failure, (f) => `${f.stdout}\n${f.stderr}`, [ENTERPRISE_REFUSAL])
 }

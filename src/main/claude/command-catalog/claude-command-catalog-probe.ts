@@ -31,10 +31,9 @@ export function createClaudeCommandCatalogProbe(
         accountHomePath,
         cwd,
         discovery,
-        site: 'claude-command-catalog-probe',
         isCurrent,
         signal,
-        controls: (env, args) => ({
+        controls: (env, args, legacy) => ({
           onOutput: (chunk) => {
             const lines = (remainder + chunk).split('\n')
             remainder = lines.pop() ?? ''
@@ -44,6 +43,8 @@ export function createClaudeCommandCatalogProbe(
           },
           partialOutput: { ready: () => !!commands?.length, timeoutMs: 8_000 },
           exchange: async (write) => {
+            query?.close()
+            remainder = ''
             const cli = new ClaudeKeptAgentQuery(async (line) => write(line), undefined)
             query = cli
             const init = (await cli.request({ subtype: 'initialize' })).response
@@ -53,7 +54,10 @@ export function createClaudeCommandCatalogProbe(
             }
             commands = base
             publish?.(base)
-            if (!args.some((arg) => /^--(?:settings|strict-mcp-config)(?:=|$)/.test(arg))) {
+            if (
+              !legacy &&
+              !args.some((arg) => /^--(?:settings|strict-mcp-config)(?:=|$)/.test(arg))
+            ) {
               const rows = await discoverClaudeToolSkills(cli, init, cwd, env)
               const seen = new Set(base.map((c) => c.name))
               commands = [...base, ...rows.filter((row) => !seen.has(row.name))]

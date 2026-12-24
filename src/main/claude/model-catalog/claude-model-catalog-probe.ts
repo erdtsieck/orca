@@ -11,7 +11,10 @@ import {
   CLAUDE_MODEL_LIST_STDIN
 } from '../../../shared/agent-session/options/model-catalog/claude-model-list-probe'
 import { requireLegacyAgentSessionAccountHome } from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
-import { runClaudeBackgroundAttempts } from '../../../shared/text-generation/launch/claude-background-run-isolation'
+import {
+  claudeRefusedListingFlags,
+  runClaudeBackgroundAttempts
+} from '../../../shared/text-generation/launch/claude-background-run-isolation'
 import { listedModels } from '../structured/launch/claude-structured-model-catalog'
 import { readClaudeCatalogObservation } from './claude-model-catalog-observation'
 import { readClaudeControlResponses } from '../sdk-transport/claude-control-responses'
@@ -72,10 +75,10 @@ export async function runClaudeListing(
     accountHomePath: string
     controls: (
       env: NodeJS.ProcessEnv,
-      args: readonly string[]
+      args: readonly string[],
+      legacy: boolean
     ) => Pick<AgentModelCatalogRunnerOptions, 'exchange' | 'onOutput' | 'partialOutput'>
-    site: string
-    cwd?: string
+    cwd: string
     signal?: AbortSignal
     isCurrent?: () => boolean
     /** Flags that decide what this CLI loads (a chat's discovery options), read for the resolved CLI. */
@@ -92,7 +95,7 @@ export async function runClaudeListing(
   )
   const discoveryArgs = request.discovery
     ? await waitForPromiseWithSignal(
-        request.discovery({ command, prefixArgs, cwd: request.cwd ?? process.cwd(), env }),
+        request.discovery({ command, prefixArgs, cwd: request.cwd, env }),
         request.signal
       )
     : []
@@ -106,26 +109,29 @@ export async function runClaudeListing(
   if (supplied.some((arg) => /^--mcp-config(?:=|$)/.test(arg))) {
     throw new Error('Cannot isolate Claude command discovery')
   }
-  return (deps.runListing ?? runAgentModelCatalogListing)(
-    {
-      command,
-      args: [
-        ...prefixArgs,
-        ...buildClaudeModelListArgs(true, discoveryArgs),
-        '--permission-mode',
-        'dontAsk',
-        '--no-session-persistence',
-        ...discoveryArgs
-      ],
-      ...(request.cwd ? { cwd: request.cwd } : {})
-    },
-    {
-      site: request.site,
-      inheritedEnv: withOrcaClaudeChatEntrypoint(env, process.platform),
-      signal: request.signal,
-      ...request.controls(env, supplied)
+  const base = [...prefixArgs, ...buildClaudeModelListArgs(true, discoveryArgs)]
+  const flags = ['--permission-mode', 'dontAsk', '--no-session-persistence']
+  const list = (legacy: boolean) =>
+    (deps.runListing ?? runAgentModelCatalogListing)(
+      { command, cwd: request.cwd, args: [...base, ...(legacy ? [] : flags), ...discoveryArgs] },
+      {
+        site: 'claude-command-catalog-probe',
+        inheritedEnv: withOrcaClaudeChatEntrypoint(env, process.platform),
+        signal: request.signal,
+        ...request.controls(env, supplied, legacy)
+      }
+    )
+  return list(false).catch((error: unknown) => {
+    const failure = error instanceof AgentModelCatalogProbeError ? error.failedExit : undefined
+    if (
+      claudeRefusedListingFlags(failure) &&
+      !request.signal?.aborted &&
+      request.isCurrent?.() !== false
+    ) {
+      return list(true)
     }
-  )
+    throw error
+  })
 }
 
 // List models and settings with the same resolved executable, environment and account as sessions.

@@ -23,7 +23,7 @@ export type AtRestCommandEntry = {
   demand?: AtRestCommandDemand
   attempt?: AbortController
   lastReadAt: number
-  settled: Set<() => void>
+  settled: Set<(partial?: boolean) => void>
   stamped?: AtRestCommandStamped
   restamping?: Promise<void>
 }

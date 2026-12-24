@@ -61,13 +61,14 @@ it('publishes ordinary commands while the same scan still owns the pending skill
     }
   })
   try {
+    const oneShot = catalog.settled(record, 5000)
     const first = await catalog.settled(record, 5000, true)
     expect(first?.map((item) => item.name)).toEqual(['help'])
     expect(catalog.snapshot(record).commandsPending).toBe(true)
     release.resolve()
     const result = await catalog.settled(record, 5000, true)
     expect(result?.map((item) => item.name)).toEqual(['help', 'team:check'])
-    expect(catalog.offeredSkills(record)).toEqual(new Set(['team:check']))
+    expect((await oneShot)?.map((item) => item.name)).toEqual(['help', 'team:check'])
   } finally {
     release.resolve()
     catalog.dispose()

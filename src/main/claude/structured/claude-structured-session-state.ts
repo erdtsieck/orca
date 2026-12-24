@@ -193,7 +193,7 @@ export type ClaudeSession = {
   childWork: ClaudeChildWorkDecoder
   /** Commands seeded by init and updated by later init or commands_changed frames. */
   commands: ClaudeSlashCommandCatalog
-  atRestMcpSkills?: ReadonlySet<string>
+  atRestMcpSkills?: ReturnType<ClaudeAtRestCommandCatalog['offeredSkills']>
   mcpSkills?: ClaudeMcpSkills
   /** Monotonic fence advanced when a dispatch starts, including unresolved dispatches. */
   dispatchSequence: number

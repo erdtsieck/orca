@@ -18,6 +18,10 @@ import type {
 } from './at-rest-command-source'
 
 export type { AtRestCommandScan, AtRestCommandSource }
+type CommandLocation = Pick<
+  AgentSessionRecord,
+  'provider' | 'accountHome' | 'location' | 'launchDirectory'
+>
 
 /** Running chats supply their own lists; rescan resting folders/accounts after this TTL. */
 export const AT_REST_COMMANDS_TTL_MS = 5 * 60_000
@@ -108,7 +112,10 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
       const remaining = deadline - Date.now()
       if (entry.scanning && remaining > 0) {
         await new Promise<void>((resolve) => {
-          const done = (): void => {
+          const done = (partial = false): void => {
+            if (partial && !independent) {
+              return
+            }
             clearTimeout(timer)
             entry.settled.delete(done)
             resolve()
@@ -132,15 +139,11 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
   }
 
   // Folder pins and accounts can expose different skills.
-  protected cachedCommands(
-    record: Pick<AgentSessionRecord, 'provider' | 'accountHome' | 'location' | 'launchDirectory'>
-  ) {
+  protected cachedCommands(record: CommandLocation) {
     return this.entries.get(this.key(record))?.commands
   }
 
-  private key(
-    record: Pick<AgentSessionRecord, 'provider' | 'accountHome' | 'location' | 'launchDirectory'>
-  ): string {
+  private key(record: CommandLocation): string {
     return JSON.stringify([
       record.provider,
       // A selected account changes through retireContext, not per chat.
@@ -212,7 +215,7 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
       }
       entry.commands = commands
       published = true
-      entry.settled.forEach((done) => done())
+      entry.settled.forEach((done) => done(true))
       this.listeners.forEach((listener) => listener())
     }
     let staleWhileScanning = false
@@ -231,9 +234,7 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
       this.source.scanTimeoutMs ?? AT_REST_COMMANDS_TTL_MS
     )
     let admittedAt: number | undefined
-    const admitted = (): void => {
-      admittedAt ??= this.now()
-    }
+
     entry.scanning = true
     void (async (): Promise<AtRestCommandScan & { stamped?: Entry['stamped'] }> => {
       const wait = <T>(work: Promise<T>): Promise<T> =>
@@ -266,7 +267,9 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
           isCurrent,
           entry.generation,
           attempt.signal,
-          admitted,
+          () => {
+            admittedAt ??= this.now()
+          },
           demand,
           stale,
           publish
@@ -316,9 +319,7 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
       })
   }
 
-  private now(): number {
-    return this.source.now?.() ?? Date.now()
-  }
+  private now = () => this.source.now?.() ?? Date.now()
 
   private canRetry(entry: Entry): boolean {
     const limit = this.source.maxFailedScans

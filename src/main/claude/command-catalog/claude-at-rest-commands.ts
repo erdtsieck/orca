@@ -10,6 +10,7 @@ import {
 import type { AgentSessionSlashCommand } from '../../../shared/agent-session/agent-session-wire'
 import { structuredSlashCommands } from '../../../shared/agent-session/view/structured-agent-session-slash-menu'
 import type { discoverSkills } from '../../skills/discovery/skill-native-discovery'
+import { skillOrigins } from './claude-at-rest-skill-tools'
 import { scanClaudeCommandFolders } from './claude-command-folder-scan'
 import { supportsClaudeStructuredLocation } from '../structured/launch/claude-structured-location-support'
 import type { ClaudeCommandCatalogProbe } from './claude-command-catalog-probe'
@@ -39,11 +40,14 @@ export type ClaudeAtRestCommandsDeps = {
 export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
   offeredSkills(launch: Pick<AgentSessionRecord, 'accountHome' | 'location' | 'launchDirectory'>) {
     const commands = this.cachedCommands({ ...launch, provider: 'claude' })
-    return new Set(
-      commands
-        ?.filter((c) => c.kind === 'skill' && c.mcp && !c.unavailableReason)
-        .map((c) => c.name)
-    )
+    const offers = new Map<string, { url: string; description: string }>()
+    for (const command of commands ?? []) {
+      const url = skillOrigins.get(command)
+      if (url && command.description) {
+        offers.set(command.name, { url, description: command.description })
+      }
+    }
+    return offers
   }
 
   constructor(deps: ClaudeAtRestCommandsDeps) {
