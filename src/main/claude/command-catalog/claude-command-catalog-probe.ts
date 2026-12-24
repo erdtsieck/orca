@@ -59,7 +59,7 @@ export function createClaudeCommandCatalogProbe(
               !args.some((arg) => /^--(?:settings|strict-mcp-config)(?:=|$)/.test(arg))
             ) {
               const seen = new Set(base.map((c) => c.name))
-              await discoverClaudeToolSkills(cli, init, cwd, env, (rows) => {
+              await discoverClaudeToolSkills(cli, init, cwd, accountHomePath, env, (rows) => {
                 if (cli !== query || signal?.aborted || isCurrent?.() === false) {
                   return
                 }

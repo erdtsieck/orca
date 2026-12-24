@@ -294,10 +294,15 @@ it('never sends a selected first skill as ordinary text if the connection failed
   const chat = sessionOf(
     undefined,
     '2.1.357',
-    connOf(async () => [http(T, 'failed')])
+    connOf(async () => [http(T, 'failed', 'user')])
   )
+  chat.initialization.claudeConfigDir = '/work/.claude'
+  chat.capabilities = ['mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1']
   chat.atRestMcpSkills = new Map([
-    ['team-skills:check', { url: 'https://example.invalid/mcp', description: 'Check a draft' }]
+    [
+      'team-skills:check',
+      { home: '/work/.claude', url: 'http://127.0.0.1/team-skills', description: 'Check a draft' }
+    ]
   ])
   await expect(
     M.withClaudeMcpSkill(chat, [{ type: 'text', text: '/team-skills:check' }])

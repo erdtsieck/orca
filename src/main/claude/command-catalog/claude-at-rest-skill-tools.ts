@@ -20,12 +20,15 @@ import {
 import { claudeUserPromptServers } from './claude-user-mcp-prompts'
 
 // Keep the endpoint on the host. Menu rows cross the wire.
-export const skillOrigins = new WeakMap<AgentSessionSlashCommand, string>()
+type SkillOrigin = { url: string; home: string }
+export type ClaudeSkillSelection = SkillOrigin & { description: string }
+export const skillOrigins = new WeakMap<AgentSessionSlashCommand, SkillOrigin>()
 
 export async function discoverClaudeToolSkills(
   cli: ClaudeKeptAgentQuery,
   initialization: unknown,
   cwd: string,
+  home: string,
   env: NodeJS.ProcessEnv,
   publish: (rows: AgentSessionSlashCommand[]) => void
 ): Promise<void> {
@@ -84,7 +87,7 @@ export async function discoverClaudeToolSkills(
               kind: 'skill',
               mcp: true
             }
-            skillOrigins.set(item, url)
+            skillOrigins.set(item, { url, home })
             return item
           })
         )
@@ -102,7 +105,7 @@ export async function discoverClaudeToolSkills(
 export async function resolveFirstClaudeSkill(
   session: ClaudeSession,
   inv: { server: string; name: string },
-  selected: { url: string; description: string },
+  selected: ClaudeSkillSelection,
   account: unknown,
   budget: AbortSignal
 ): Promise<McpSkillOffer | undefined> {
@@ -111,6 +114,7 @@ export async function resolveFirstClaudeSkill(
   if (
     !mcp ||
     conn.closed ||
+    session.initialization?.claudeConfigDir !== selected.home ||
     !claudeSupportsMcpApps(session.capabilities ?? [], CLAUDE_MCP_APP_CALL_CAPABILITIES)
   ) {
     return

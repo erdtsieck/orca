@@ -11,7 +11,7 @@ import type { AgentSessionSlashCommand } from '../../../shared/agent-session/age
 import { structuredSlashCommands } from '../../../shared/agent-session/view/structured-agent-session-slash-menu'
 import type { discoverSkills } from '../../skills/discovery/skill-native-discovery'
 import { MCP_SKILL_NOTICES } from '../../../shared/native-chat/input/composer/native-chat-reported-skill'
-import { skillOrigins } from './claude-at-rest-skill-tools'
+import { skillOrigins, type ClaudeSkillSelection } from './claude-at-rest-skill-tools'
 import { scanClaudeCommandFolders } from './claude-command-folder-scan'
 import { supportsClaudeStructuredLocation } from '../structured/launch/claude-structured-location-support'
 import type { ClaudeCommandCatalogProbe } from './claude-command-catalog-probe'
@@ -38,7 +38,7 @@ export type ClaudeAtRestCommandsDeps = {
   discover?: typeof discoverSkills
 }
 
-type SkillOffers = Map<string, { url: string; description: string } | null>
+type SkillOffers = Map<string, ClaudeSkillSelection | null>
 
 /** Probe Claude for at-rest commands; fall back to account/workspace command folders and skills. */
 export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
@@ -66,15 +66,20 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
     }
     const offers: SkillOffers = saved ?? new Map()
     for (const command of commands) {
-      const url = skillOrigins.get(command)
+      const origin = skillOrigins.get(command)
       const description = command.description
-      if (!url || !description) {
+      if (!origin || !description) {
         continue
       }
       const previous = offers.get(command.name)
       if (previous === undefined) {
-        offers.set(command.name, { url, description })
-      } else if (previous && (previous.url !== url || previous.description !== description)) {
+        offers.set(command.name, { ...origin, description })
+      } else if (
+        previous &&
+        (previous.url !== origin.url ||
+          previous.home !== origin.home ||
+          previous.description !== description)
+      ) {
         offers.set(command.name, null)
       }
     }
