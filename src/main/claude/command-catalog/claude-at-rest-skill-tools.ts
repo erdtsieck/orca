@@ -9,9 +9,10 @@ import {
   claudeSupportsMcpApps
 } from '../structured/mcp-apps/claude-mcp-apps'
 import { claudeMcpToolIndex, claudeMcpToolName } from '../structured/mcp-apps/claude-mcp-tool-index'
-import { mcpSkillsPolicy, type McpSkillOffer } from '../structured/mcp-skills/claude-mcp-skills'
+import type { McpSkillOffer } from '../structured/mcp-skills/claude-mcp-skills'
 import {
   allowedListings,
+  mcpSkillsPolicy,
   hasExplicitAuthHeader,
   listClaudeToolSkills,
   skillServerStatus

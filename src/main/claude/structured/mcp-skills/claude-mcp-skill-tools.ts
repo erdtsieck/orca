@@ -15,6 +15,37 @@ import type { ClaudeMcpOAuthEntry } from '../../../rate-limits/providers/claude/
 import type { ClaudeMcpControls } from '../../sdk-transport/claude-agent-sdk-control-requests'
 import { claudeMcpToolIndex, claudeMcpToolName } from '../mcp-apps/claude-mcp-tool-index'
 
+const RAW_PLAN = /^(?:(pro|max(?:_\d+x)?)|(team|enterprise))$/i
+const DISPLAY_PLAN = /^claude (?:(pro|max(?: \d+x)?)|(team|enterprise))$/i
+
+export function mcpSkillsPolicy(settings: unknown, account: unknown, rawPlanType?: string) {
+  const root = record(settings)
+  const acct = record(account)
+  if (!root || root.withheld === true || !Array.isArray(root.sources) || !acct) {
+    return undefined
+  }
+  const display = typeof acct.subscriptionType === 'string' ? acct.subscriptionType.trim() : ''
+  const blocked =
+    !display ||
+    display.toLowerCase() === 'claude api' ||
+    (acct.apiProvider !== undefined && acct.apiProvider !== 'firstParty') ||
+    (typeof acct.apiKeySource === 'string' && acct.apiKeySource !== 'none') ||
+    acct.tokenSource === 'none'
+  const raw = typeof rawPlanType === 'string' ? rawPlanType.trim() : ''
+  const match = blocked ? null : raw ? RAW_PLAN.exec(raw) : DISPLAY_PLAN.exec(display)
+  const managed = root.sources.map(record).filter((e) => e?.source === 'policySettings')
+  const strictPluginOnly = managed.some((e) => {
+    const v = record(e?.settings)?.strictPluginOnlyCustomization
+    return v === true || (Array.isArray(v) && v.includes('skills'))
+  })
+  const flags = managed.map((e) => record(e?.settings)?.disableDirectMcpSkills)
+  return match?.[1]
+    ? { allowed: !flags.includes(true), strictPluginOnly }
+    : match?.[2]
+      ? { allowed: !flags.includes(true) && flags.includes(false), strictPluginOnly }
+      : { allowed: false, strictPluginOnly: false }
+}
+
 export const hasExplicitAuthHeader = (headers: Record<string, string>) =>
   Object.entries(headers).some(([k, v]) => k.toLowerCase() === 'authorization' && v.trim() !== '')
 export function createClaudeManagedOAuthMatcher(

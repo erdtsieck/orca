@@ -105,7 +105,7 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
         return undefined
       }
       const remaining = deadline - Date.now()
-      if (entry.scanning && remaining > 0) {
+      if (entry.scanning && !(independent && entry.published) && remaining > 0) {
         await new Promise<void>((resolve) => {
           const done = (partial = false): void => {
             if (partial && !independent) {
@@ -203,13 +203,13 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
     entry.attempt = attempt
     const owns = (): boolean => !this.disposed && this.entries.get(entry.key) === entry
     const isCurrent = (): boolean => owns() && !attempt.signal.aborted
-    let published = false
+    entry.published = false
     const publish = (commands: AgentSessionSlashCommand[]): void => {
       if (!isCurrent() || entry.attempt !== attempt) {
         return
       }
       entry.commands = commands
-      published = true
+      entry.published = true
       entry.settled.forEach((done) => done(true))
       this.listeners.forEach((listener) => listener())
     }
@@ -286,7 +286,7 @@ export class AtRestCommandCatalog implements StructuredAgentSessionAtRestCommand
             return
           }
           entry.fromAgent = fromAgent
-          if (!published && JSON.stringify(commands) === JSON.stringify(entry.commands)) {
+          if (!entry.published && JSON.stringify(commands) === JSON.stringify(entry.commands)) {
             return
           }
           entry.commands = commands

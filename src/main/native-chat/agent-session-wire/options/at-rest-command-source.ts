@@ -20,6 +20,7 @@ export type AtRestCommandEntry = {
   scannedAt: number
   failures: number
   scanning: boolean
+  published?: boolean
   demand?: AtRestCommandDemand
   attempt?: AbortController
   lastReadAt: number

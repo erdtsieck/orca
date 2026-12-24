@@ -5,7 +5,11 @@ import { record, stringRecord, type McpSkillEntry } from '../../../mcp-skills/mc
 import type { McpSkillsServer } from '../../../mcp-skills/mcp-skills-client'
 import type { McpSkillsListing } from '../../../mcp-skills/mcp-skills-listing'
 import type { ClaudeOAuthCredentialReadResult } from '../../../rate-limits/providers/claude/claude-oauth-credentials'
-import { createClaudeManagedOAuthMatcher, type ClaudeToolSkills } from './claude-mcp-skill-tools'
+import {
+  createClaudeManagedOAuthMatcher,
+  mcpSkillsPolicy,
+  type ClaudeToolSkills
+} from './claude-mcp-skill-tools'
 
 export type McpSkillOffer = {
   server: McpSkillsServer
@@ -31,8 +35,6 @@ export type ClaudeMcpSkillsSources = {
 const SEG = '[A-Za-z0-9][A-Za-z0-9._-]{0,63}'
 const SERVER_NAME = new RegExp(`^(?:plugin:${SEG}:)?${SEG}$`)
 const INVOCATION = new RegExp(`^\\/((?:plugin:${SEG}:)?${SEG}):(\\S+)(?:\\s([\\s\\S]*))?$`)
-const RAW_PLAN = /^(?:(pro|max(?:_\d+x)?)|(team|enterprise))$/i
-const DISPLAY_PLAN = /^claude (?:(pro|max(?: \d+x)?)|(team|enterprise))$/i
 const MANAGED = new Set(['plugin', 'managed', 'enterprise'])
 const escToken = (s: string) => s.replace(/%/g, '%25').replace(/:/g, '%3A')
 const isStdio = (row: McpServerStatus) => (record(row.config)?.type ?? 'stdio') === 'stdio'
@@ -43,34 +45,6 @@ const httpServerOf = (row: McpServerStatus): McpSkillsServer | null => {
   return c?.type === 'http' && typeof c.url === 'string'
     ? { name: row.name, transport: 'http', url: c.url, headers: stringRecord(c.headers) }
     : null
-}
-
-export function mcpSkillsPolicy(settings: unknown, account: unknown, rawPlanType?: string) {
-  const root = record(settings)
-  const acct = record(account)
-  if (!root || root.withheld === true || !Array.isArray(root.sources) || !acct) {
-    return undefined
-  }
-  const display = typeof acct.subscriptionType === 'string' ? acct.subscriptionType.trim() : ''
-  const blocked =
-    !display ||
-    display.toLowerCase() === 'claude api' ||
-    (acct.apiProvider !== undefined && acct.apiProvider !== 'firstParty') ||
-    (typeof acct.apiKeySource === 'string' && acct.apiKeySource !== 'none') ||
-    acct.tokenSource === 'none'
-  const raw = typeof rawPlanType === 'string' ? rawPlanType.trim() : ''
-  const match = blocked ? null : raw ? RAW_PLAN.exec(raw) : DISPLAY_PLAN.exec(display)
-  const managed = root.sources.map(record).filter((e) => e?.source === 'policySettings')
-  const strictPluginOnly = managed.some((e) => {
-    const v = record(e?.settings)?.strictPluginOnlyCustomization
-    return v === true || (Array.isArray(v) && v.includes('skills'))
-  })
-  const flags = managed.map((e) => record(e?.settings)?.disableDirectMcpSkills)
-  return match?.[1]
-    ? { allowed: !flags.includes(true), strictPluginOnly }
-    : match?.[2]
-      ? { allowed: !flags.includes(true) && flags.includes(false), strictPluginOnly }
-      : { allowed: false, strictPluginOnly: false }
 }
 
 function disambiguatedSkillTokens(serverName: string, skills: readonly McpSkillEntry[]): string[] {
@@ -107,14 +81,13 @@ export class ClaudeMcpSkills {
   private queuedSources: ClaudeMcpSkillsSources | undefined
   // Bumped on drop/reconnect so an in-flight read cannot commit stale rows or checked state.
   private resets = 0
+  private readonly retained = new Set<string>()
   private readonly offeredServers = new Map<string, string>()
   private readonly requestedStdioServers = new Set<string>()
   private readonly checkedServers = new Set<string>()
 
   private readonly generations = new Map<string, number>()
-  generation(server: string) {
-    return this.generations.get(server) ?? 0
-  }
+  generation = (server: string) => this.generations.get(server) ?? 0
   hasCheckedServer = (server: string): boolean => this.checkedServers.has(server)
   clearCheckedServer(server: string): void {
     this.generations.set(server, ++this.resets)
@@ -136,6 +109,7 @@ export class ClaudeMcpSkills {
     base?.some((c) => c.name === name) ? undefined : this.offers.get(name)
 
   retainFirstOffer(name: string, offer: McpSkillOffer): void {
+    this.retained.add(name)
     if (!this.offers.has(name)) {
       this.offers.set(name, offer)
       this.offeredServers.set(name, offer.server.name)
@@ -174,6 +148,7 @@ export class ClaudeMcpSkills {
   }
 
   private async read(sources: ClaudeMcpSkillsSources): Promise<boolean> {
+    this.retained.clear()
     const resets = this.resets
     const [status, settings, account, oauthMetadata] = await Promise.allSettled([
       sources.status(),
@@ -274,6 +249,16 @@ export class ClaudeMcpSkills {
     if (allowed && probe && !servers.some((r) => r.name === probe)) {
       this.requestedStdioServers.delete(probe)
       this.checkedServers.add(probe)
+    }
+    // A pending snapshot may predate a first send that connected during this refresh.
+    if (allowed && !policy.strictPluginOnly) {
+      for (const name of this.retained) {
+        const offer = this.offers.get(name)
+        const server = servers.find((r) => r.name === offer?.server.name)
+        if (offer?.readThroughClaude && (!server || server.status === 'pending')) {
+          offers.set(name, offer)
+        }
+      }
     }
     this.offers = offers
     offers.forEach((offer, name) => this.offeredServers.set(name, offer.server.name))
