@@ -1,3 +1,4 @@
+import { skillTarget } from './claude-mcp-skill-tools'
 import type { McpServerStatus } from '@anthropic-ai/claude-agent-sdk'
 import { describe, expect, it } from 'vitest'
 import { MCP_SKILL_NOTICES } from '../../../../shared/native-chat/input/composer/native-chat-reported-skill'
@@ -291,17 +292,18 @@ describe('ClaudeMcpSkills policy, concurrency & namespacing', () => {
 })
 
 it('never sends a selected first skill as ordinary text if the connection failed', async () => {
+  const server = http(T, 'failed', 'user')
   const chat = sessionOf(
     undefined,
     '2.1.357',
-    connOf(async () => [http(T, 'failed', 'user')])
+    connOf(async () => [server])
   )
   chat.initialization.claudeConfigDir = '/work/.claude'
   chat.capabilities = ['mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1']
   chat.atRestMcpSkills = new Map([
     [
       'team-skills:check',
-      { home: '/work/.claude', url: 'http://127.0.0.1/team-skills', description: 'Check a draft' }
+      { home: '/work/.claude', target: skillTarget(server.config), description: 'Check a draft' }
     ]
   ])
   await expect(

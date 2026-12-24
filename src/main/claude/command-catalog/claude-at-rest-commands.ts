@@ -76,7 +76,7 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
         offers.set(command.name, { ...origin, description })
       } else if (
         previous &&
-        (previous.url !== origin.url ||
+        (previous.target !== origin.target ||
           previous.home !== origin.home ||
           previous.description !== description)
       ) {
@@ -93,22 +93,27 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
         )
       }
       this.lastRead.set(offers, new WeakMap([[commands, result]]))
-      this.shown.set(id, offers)
-      if (this.shown.size >= this.nextSweep) {
-        for (const [chat, shown] of this.shown) {
-          if (!shown.size || this.sessionExists?.(chat) === false) {
-            this.shown.delete(chat)
-          }
-        }
-        this.nextSweep = this.shown.size + 64
-      }
+      this.remember(id, offers)
     }
     return result
   }
 
-  // Dispatch clears this chat’s bindings only after a successful write.
-  offeredSkills(sessionId: string): SkillOffers | undefined {
-    return this.shown.get(sessionId)
+  private remember(id: string, offers: SkillOffers) {
+    this.shown.set(id, offers)
+    if (this.shown.size >= this.nextSweep) {
+      for (const chat of this.shown.keys()) {
+        if (this.sessionExists?.(chat) === false) {
+          this.shown.delete(chat)
+        }
+      }
+      this.nextSweep = this.shown.size + 64
+    }
+    return offers
+  }
+
+  // Startup can precede the first menu read. Both must hold the same map.
+  offeredSkills(sessionId: string): SkillOffers {
+    return this.shown.get(sessionId) ?? this.remember(sessionId, new Map())
   }
 
   constructor(deps: ClaudeAtRestCommandsDeps) {

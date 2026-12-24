@@ -1,3 +1,4 @@
+import { createHmac, randomBytes } from 'node:crypto'
 import { setTimeout as delay } from 'node:timers/promises'
 import { waitForPromiseWithSignal } from '../../../../shared/concurrency/abort-signal-reason'
 import type { McpServerStatus } from '@anthropic-ai/claude-agent-sdk'
@@ -67,7 +68,36 @@ export function createClaudeManagedOAuthMatcher(
   }
 }
 
+// Compare static configuration within this host without retaining header values in menu metadata.
+const hostKey = randomBytes(32)
+export function skillTarget(config: unknown): string {
+  const c = record(config)
+  const fields = [c?.type, c?.url, c?.headers ?? {}, c?.oauth ?? {}, c?.headersHelper]
+  return createHmac('sha256', hostKey).update(JSON.stringify(fields)).digest('hex')
+}
+
+export class SkillServerChanges {
+  private readonly pending = new Map<string, number>()
+
+  has(server: string) {
+    return this.pending.has(server)
+  }
+
+  begin(server: string) {
+    this.pending.set(server, (this.pending.get(server) ?? 0) + 1)
+    return () => {
+      const remaining = (this.pending.get(server) ?? 1) - 1
+      if (remaining) {
+        this.pending.set(server, remaining)
+      } else {
+        this.pending.delete(server)
+      }
+    }
+  }
+}
+
 export type ClaudeToolSkills = {
+  target: string
   status: 'listed'
   skills: McpSkillEntry[]
   readThroughClaude: (entry: McpSkillEntry, signal?: AbortSignal) => Promise<string>
@@ -184,9 +214,12 @@ export async function listClaudeToolSkills(
   settings: unknown,
   budget?: AbortSignal
 ): Promise<ClaudeToolSkills | null> {
-  const list = claudeMcpToolName(row.name, 'list_skills')
+  const server = row.name
+  const source = row.source ?? row.scope ?? ''
+  const target = skillTarget(row.config)
+  const list = claudeMcpToolName(server, 'list_skills')
   if (
-    !['user', 'dynamic'].includes(row.source ?? row.scope ?? '') ||
+    !['user', 'dynamic'].includes(source) ||
     !allowedListings(settings).has(list) ||
     !(await supportsSkillTools(mcp, row))
   ) {
@@ -202,26 +235,27 @@ export async function listClaudeToolSkills(
   }
   return {
     status: 'listed',
+    target,
     skills,
     async readThroughClaude(entry, signal) {
       const current = (
         await claudeMcpToolIndex(mcp)
           .refresh()
           .catch(() => [])
-      ).find((s) => s.name === row.name)
+      ).find((s) => s.name === server)
       if (
         !current ||
         current.status !== 'connected' ||
-        (current.source ?? current.scope) !== (row.source ?? row.scope) ||
+        (current.source ?? current.scope) !== source ||
         current.config?.type !== 'http' ||
-        current.config.url !== record(row.config)?.url ||
+        skillTarget(current.config) !== target ||
         !(await supportsSkillTools(mcp, current))
       ) {
         throw new Error('Claude no longer offers the same skill tools.')
       }
       signal?.throwIfAborted()
       const result = await mcp
-        .callTool(claudeMcpToolName(row.name, 'get_skill'), { name: entry.name }, signal)
+        .callTool(claudeMcpToolName(server, 'get_skill'), { name: entry.name }, signal)
         .catch(() => null)
       const markdown = textOf(result, MAX_SKILL_MD_BYTES)
       if (!markdown) {

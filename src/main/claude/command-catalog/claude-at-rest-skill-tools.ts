@@ -15,12 +15,13 @@ import {
   mcpSkillsPolicy,
   hasExplicitAuthHeader,
   listClaudeToolSkills,
+  skillTarget,
   skillServerStatus
 } from '../structured/mcp-skills/claude-mcp-skill-tools'
 import { claudeUserPromptServers } from './claude-user-mcp-prompts'
 
 // Keep the endpoint on the host. Menu rows cross the wire.
-type SkillOrigin = { url: string; home: string }
+type SkillOrigin = { target: string; home: string }
 export type ClaudeSkillSelection = SkillOrigin & { description: string }
 export const skillOrigins = new WeakMap<AgentSessionSlashCommand, SkillOrigin>()
 
@@ -70,11 +71,10 @@ export async function discoverClaudeToolSkills(
       if (
         row.status !== 'connected' ||
         row.config?.type !== 'http' ||
-        row.config.url !== record(servers[row.name])?.url
+        skillTarget(row.config) !== skillTarget(servers[row.name])
       ) {
         continue
       }
-      const url = row.config.url
       const listing = listClaudeToolSkills(mcp, row, settings, budget).then((result) => {
         if (!result?.skills.length || budget.aborted) {
           return
@@ -87,7 +87,7 @@ export async function discoverClaudeToolSkills(
               kind: 'skill',
               mcp: true
             }
-            skillOrigins.set(item, { url, home })
+            skillOrigins.set(item, { target: result.target, home })
             return item
           })
         )
@@ -114,6 +114,7 @@ export async function resolveFirstClaudeSkill(
   if (
     !mcp ||
     conn.closed ||
+    session.mcpSkills?.changes.has(inv.server) ||
     session.initialization?.claudeConfigDir !== selected.home ||
     !claudeSupportsMcpApps(session.capabilities ?? [], CLAUDE_MCP_APP_CALL_CAPABILITIES)
   ) {
@@ -124,7 +125,7 @@ export async function resolveFirstClaudeSkill(
   if (
     row?.status !== 'connected' ||
     row.config?.type !== 'http' ||
-    row.config.url !== selected.url ||
+    skillTarget(row.config) !== selected.target ||
     hasExplicitAuthHeader(stringRecord(record(row.config)?.headers))
   ) {
     return
@@ -138,8 +139,9 @@ export async function resolveFirstClaudeSkill(
   const entry = listing?.skills.find((e) => `${row.name}:${e.name}` === inv.name)
   if (listing && entry && entry.description === selected.description) {
     return {
-      server: { name: row.name, transport: 'http', url: selected.url, headers: {} },
+      server: { name: row.name, transport: 'http', url: row.config.url, headers: {} },
       entry,
+      target: listing.target,
       readThroughClaude: listing.readThroughClaude
     }
   }

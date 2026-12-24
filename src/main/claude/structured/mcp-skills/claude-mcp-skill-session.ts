@@ -16,10 +16,7 @@ import { claudeVersionReaches } from '../../cli-capabilities/claude-hook-event-v
 import { ClaudeDispatchContentError } from '../dispatch/claude-structured-dispatch-content'
 import { claudeMcpToolIndex } from '../mcp-apps/claude-mcp-tool-index'
 import { manageClaudeMcp } from '../lifecycle/claude-structured-mcp'
-import {
-  CLAUDE_MCP_APP_CALL_CAPABILITIES,
-  claudeSupportsMcpApps
-} from '../mcp-apps/claude-mcp-apps'
+import * as apps from '../mcp-apps/claude-mcp-apps'
 import type { ClaudeSession } from '../claude-structured-session-state'
 import { resolveFirstClaudeSkill } from '../../command-catalog/claude-at-rest-skill-tools'
 import * as skillTools from './claude-mcp-skill-tools'
@@ -113,9 +110,9 @@ export async function refreshClaudeMcpSkills(
       settings: () => conn.getSettings({ timeoutMs: SETTINGS_TIMEOUT_MS }).catch(() => null),
       account: async () => meta.account,
       oauthMetadata: () => readSessionOAuthMetadata(session),
-      listThroughClaude: claudeSupportsMcpApps(
+      listThroughClaude: apps.claudeSupportsMcpApps(
         session.capabilities ?? [],
-        CLAUDE_MCP_APP_CALL_CAPABILITIES
+        apps.CLAUDE_MCP_APP_CALL_CAPABILITIES
       )
         ? (row, settings) => skillTools.listClaudeToolSkills(mcp, row, settings)
         : undefined,
@@ -137,6 +134,10 @@ export async function manageClaudeMcpWithSkills(
   operation: AgentSessionMcpOperation
 ): Promise<AgentSessionMcpResult> {
   const session = sessions.get(sessionId)
+  const finish =
+    session && operation.action !== 'status'
+      ? (session.mcpSkills ??= new S.ClaudeMcpSkills()).changes.begin(operation.server)
+      : undefined
   const invalidate = () => {
     if (operation.action === 'status') {
       return
@@ -146,10 +147,11 @@ export async function manageClaudeMcpWithSkills(
       session.events?.publish({ activity: false })
     }
   }
-  invalidate()
   try {
+    invalidate()
     return await manageClaudeMcp(sessions, sessionId, operation)
   } finally {
+    finish?.()
     invalidate()
     void refreshClaudeMcpSkills(session)
   }
@@ -191,7 +193,7 @@ export async function withClaudeMcpSkill(
       'MCP skill could not be loaded',
       `Claude couldn’t load /${inv.name}. Check /mcp and try again.`
     )
-  if (selected === null) {
+  if (selected === null || session.mcpSkills?.changes.has(inv.server)) {
     throw unavailable()
   }
   const meta = await waitForPromiseWithSignal(readClaudeInitMeta(session), signal)
@@ -285,11 +287,9 @@ export async function withClaudeMcpSkill(
     const current = offerOf()
     if (
       generation() !== revision ||
-      isCommand() ||
+      (selected && session.atRestMcpSkills?.get(inv.name) === null) ||
       !current?.readThroughClaude ||
-      current.server.transport !== 'http' ||
-      loaded.server.transport !== 'http' ||
-      current.server.url !== loaded.server.url ||
+      current.target !== loaded.target ||
       current.entry.description !== loaded.entry.description
     ) {
       throw unavailable()

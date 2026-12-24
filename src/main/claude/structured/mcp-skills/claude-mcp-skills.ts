@@ -7,12 +7,15 @@ import type { McpSkillsListing } from '../../../mcp-skills/mcp-skills-listing'
 import type { ClaudeOAuthCredentialReadResult } from '../../../rate-limits/providers/claude/claude-oauth-credentials'
 import {
   createClaudeManagedOAuthMatcher,
+  SkillServerChanges,
+  skillTarget,
   mcpSkillsPolicy,
   type ClaudeToolSkills
 } from './claude-mcp-skill-tools'
 
 export type McpSkillOffer = {
   server: McpSkillsServer
+  target?: string
   entry: McpSkillEntry
   readThroughClaude?: ClaudeToolSkills['readThroughClaude']
 }
@@ -80,6 +83,7 @@ export class ClaudeMcpSkills {
   private queued: Promise<boolean> | null = null
   private queuedSources: ClaudeMcpSkillsSources | undefined
   // Bumped on drop/reconnect so an in-flight read cannot commit stale rows or checked state.
+  readonly changes = new SkillServerChanges()
   private resets = 0
   private readonly retained = new Set<string>()
   private readonly offeredServers = new Map<string, string>()
@@ -172,7 +176,10 @@ export class ClaudeMcpSkills {
     const servers =
       allowed && status.status === 'fulfilled'
         ? status.value.filter(
-            (r) => SERVER_NAME.test(r.name) && (!policy.strictPluginOnly || isManagedOrPlugin(r))
+            (r) =>
+              !this.changes.has(r.name) &&
+              SERVER_NAME.test(r.name) &&
+              (!policy.strictPluginOnly || isManagedOrPlugin(r))
           )
         : []
     const listings = await Promise.all(
@@ -211,13 +218,15 @@ export class ClaudeMcpSkills {
         const item = { name: `${row.name}:`, kind: 'skill' as const, description: notice }
         rows.push({ ...item, unavailableReason: notice, mcp: true })
       } else if (server && listing?.status === 'listed') {
-        const readThroughClaude =
-          'readThroughClaude' in listing ? listing.readThroughClaude : undefined
+        const tools =
+          'readThroughClaude' in listing
+            ? { readThroughClaude: listing.readThroughClaude, target: listing.target }
+            : undefined
         const tokens = disambiguatedSkillTokens(row.name, listing.skills)
         listing.skills.forEach((entry, i) => {
           const name = tokens[i]
           if (!offers.has(name)) {
-            offers.set(name, { server, entry, readThroughClaude })
+            offers.set(name, { server, entry, ...tools })
             rows.push({ name, kind: 'skill', description: entry.description, mcp: true })
           }
         })
@@ -261,7 +270,7 @@ export class ClaudeMcpSkills {
           (!server ||
             (server.status === 'pending' &&
               server.config?.type === 'http' &&
-              server.config.url === offer.server.url))
+              skillTarget(server.config) === offer.target))
         ) {
           offers.set(name, offer)
         }
