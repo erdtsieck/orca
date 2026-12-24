@@ -15,8 +15,13 @@ import { readClaudeOAuthCredentials } from '../../../rate-limits/providers/claud
 import { claudeVersionReaches } from '../../cli-capabilities/claude-hook-event-versions'
 import { ClaudeDispatchContentError } from '../dispatch/claude-structured-dispatch-content'
 import { manageClaudeMcp } from '../lifecycle/claude-structured-mcp'
+import {
+  CLAUDE_MCP_APP_CALL_CAPABILITIES,
+  claudeSupportsMcpApps
+} from '../mcp-apps/claude-mcp-apps'
 import { claudeMcpToolIndex } from '../mcp-apps/claude-mcp-tool-index'
 import type { ClaudeSession } from '../claude-structured-session-state'
+import { listClaudeToolSkills } from './claude-mcp-skill-tools'
 import * as S from './claude-mcp-skills'
 
 const SETTINGS_TIMEOUT_MS = 15_000
@@ -108,6 +113,12 @@ export async function refreshClaudeMcpSkills(
       settings: () => conn.getSettings({ timeoutMs: SETTINGS_TIMEOUT_MS }).catch(() => null),
       account: async () => meta.account,
       oauthMetadata: () => readSessionOAuthMetadata(session),
+      listThroughClaude: claudeSupportsMcpApps(
+        session.capabilities ?? [],
+        CLAUDE_MCP_APP_CALL_CAPABILITIES
+      )
+        ? (row, settings) => listClaudeToolSkills(mcp, row, settings)
+        : undefined,
       list: options?.list ?? L.mcpSkillsListings.list.bind(L.mcpSkillsListings),
       resolveStdio: (row) => resolveClaudeStdioServer(session, row),
       ...(options?.probeStdioServer ? { probeStdioServer: options.probeStdioServer } : {})
@@ -203,10 +214,14 @@ export async function withClaudeMcpSkill(
   if (!offer) {
     return pass()
   }
+  const load = (selected: S.McpSkillOffer) =>
+    selected.readThroughClaude
+      ? waitForPromiseWithSignal(selected.readThroughClaude(selected.entry, signal), signal)
+      : read(selected.server, selected.entry, signal)
   let markdown: string
   try {
     try {
-      markdown = await read(offer.server, offer.entry, signal)
+      markdown = await load(offer)
     } catch (firstError) {
       if (!(firstError instanceof E.McpSkillVerificationError) || signal?.aborted) {
         throw firstError
@@ -217,7 +232,7 @@ export async function withClaudeMcpSkill(
       if (!offer) {
         throw skillNoLongerOffered(inv.name, inv.server)
       }
-      markdown = await read(offer.server, offer.entry, signal)
+      markdown = await load(offer)
     }
   } catch (error) {
     if (signal?.aborted || error instanceof ClaudeDispatchContentError) {
