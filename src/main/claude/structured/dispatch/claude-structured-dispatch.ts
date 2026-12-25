@@ -17,6 +17,7 @@ import type { ClaudeDispatchWaiter } from '../claude-structured-dispatch-state'
 import type { ClaudeSession } from '../claude-structured-session-state'
 import type { ClaudeLateDispatchSettlement } from '../turns/claude-replay-turn-resolution'
 import {
+  ClaudeDispatchContentError,
   claudeDispatchContentKey,
   claudeDispatchContentRejection,
   claudeDispatchInvokesSlashCommand,
@@ -139,17 +140,13 @@ export async function dispatchClaudeTurn(
   beforeDispatch?: () => Promise<{ steers: boolean }>
 ): Promise<AgentSessionDispatchOutcome> {
   let content: unknown[]
+  let expanded: Awaited<ReturnType<typeof withClaudeMcpSkill>>
   try {
     content = await claudeDispatchMessageContent(input.body)
     rejectClaudeBuiltinReset(content, session.commands)
-  } catch (error) {
-    return { state: 'rejected', ...claudeDispatchContentRejection(error) }
-  }
-  let clientComposed = false
-  try {
-    const expanded = await withClaudeMcpSkill(session, content, input.signal)
+    expanded = await withClaudeMcpSkill(session, content, input.signal)
     content = expanded.content
-    clientComposed = expanded.clientComposed
+    expanded.validate?.()
   } catch (error) {
     if (isAbortSignalReason(input.signal, error)) {
       throw error
@@ -196,9 +193,10 @@ export async function dispatchClaudeTurn(
     message: { role: 'user', content },
     parent_tool_use_id: null,
     session_id: session.providerSessionId,
-    ...(clientComposed ? { client_composed: true } : {})
+    ...(expanded.clientComposed ? { client_composed: true } : {})
   }
   const checkTarget = () => {
+    expanded.validate?.()
     const turn = session.translator
     const active = turn?.openTurnHasInputWork ? turn.currentTurnId : null
     dispatchInput.assertLiveInputTurn(input.liveTurnId, active)
@@ -228,12 +226,13 @@ export async function dispatchClaudeTurn(
       }
     : undefined
   try {
-    await (authorize
-      ? session.connection.send(message, authorize)
-      : session.connection.send(message))
+    await session.connection.send(message, authorize)
   } catch (error) {
     const replay = pending.replay
     if (!replay) {
+      if (error instanceof ClaudeDispatchContentError) {
+        return { state: 'rejected', ...claudeDispatchContentRejection(error) }
+      }
       // Preserve pre-dispatch aborts for the host's Stop settlement.
       if (
         error instanceof AgentSessionPreDispatchError ||

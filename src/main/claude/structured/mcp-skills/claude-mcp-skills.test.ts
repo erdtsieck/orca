@@ -6,6 +6,9 @@ import type { McpSkillsServer } from '../../../mcp-skills/mcp-skills-client'
 import type { McpSkillsListing } from '../../../mcp-skills/mcp-skills-listing'
 import type { ClaudeMcpOAuthEntry } from '../../../rate-limits/providers/claude/claude-oauth-credentials'
 import type { ClaudeSession } from '../claude-structured-session-state'
+import type { ClaudeMcpControls } from '../../sdk-transport/claude-agent-sdk-control-requests'
+import { claudeMcpToolIndex } from '../mcp-apps/claude-mcp-tool-index'
+import { listClaudeToolSkills } from './claude-mcp-skill-tools'
 import * as S from './claude-mcp-skills'
 import * as M from './claude-mcp-skill-session'
 
@@ -224,4 +227,42 @@ describe('ClaudeMcpSkills policy, concurrency & namespacing', () => {
       MCP_SKILL_NOTICES.signInNotShared
     )
   })
+})
+
+it('requires a personal grant, binds the server config and rejects a substituted skill', async () => {
+  const server = {
+    ...http(T, 'connected', 'user'),
+    tools: ['list_skills', 'get_skill'].map((name) => ({ name, annotations: { readOnly: true } }))
+  }
+  const grant = 'mcp__team-skills__list_skills'
+  const mcp: ClaudeMcpControls = {
+    status: async () => [server],
+    reconnect: async () => {},
+    toggle: async () => {},
+    authenticate: async () => ({}),
+    submitOAuthCallbackUrl: async () => {},
+    readResource: async () => ({}),
+    callTool: async (tool) => {
+      const text =
+        tool === grant
+          ? '{"skills":[{"name":"check","description":"D."}]}'
+          : '---\nname: different\ndescription: D.\n---\nBody'
+      return { content: [{ type: 'text', text }] }
+    }
+  }
+  await claudeMcpToolIndex(mcp).refresh()
+  const list = (source: string, rule = grant) =>
+    listClaudeToolSkills(mcp, server, pol({ permissions: { allow: [rule] } }, source))
+  expect(await list('flagSettings')).toBeNull()
+  expect(await list('projectSettings')).toBeNull()
+  expect(await list('userSettings', 'mcp__team-skills__*')).toBeNull()
+  const offer = await list('userSettings')
+  const read = () => offer!.readThroughClaude(offer!.skills[0]!)
+  await expect(read()).rejects.toBeInstanceOf(E.McpSkillVerificationError)
+  server.config = {
+    type: 'http',
+    url: 'http://127.0.0.1/team-skills',
+    headers: { Example: 'changed' }
+  }
+  await expect(read()).rejects.toThrow('Claude no longer offers the same skill tools.')
 })
