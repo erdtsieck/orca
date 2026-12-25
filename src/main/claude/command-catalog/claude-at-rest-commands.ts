@@ -10,6 +10,8 @@ import {
 import type { AgentSessionSlashCommand } from '../../../shared/agent-session/agent-session-wire'
 import { structuredSlashCommands } from '../../../shared/agent-session/view/structured-agent-session-slash-menu'
 import type { discoverSkills } from '../../skills/discovery/skill-native-discovery'
+import { MCP_SKILL_NOTICES } from '../../../shared/native-chat/input/composer/native-chat-reported-skill'
+import { skillOrigins, type ClaudeSkillSelection } from './claude-at-rest-skill-tools'
 import { scanClaudeCommandFolders } from './claude-command-folder-scan'
 import { supportsClaudeStructuredLocation } from '../structured/launch/claude-structured-location-support'
 import type { ClaudeCommandCatalogProbe } from './claude-command-catalog-probe'
@@ -25,6 +27,7 @@ import { isNativeChatSkillForAgent } from '../../../shared/native-chat/input/com
 const MAX_PROBES_RUNNING = 2
 
 export type ClaudeAtRestCommandsDeps = {
+  sessionExists?: (id: string) => boolean
   resolveWorkspacePath: (workspaceId: string) => Promise<string>
   /** A resting chat's next start follows the selected account, not the one it was created on. */
   resolveAccountHome?: () => Promise<AgentSessionAccountHome>
@@ -35,8 +38,84 @@ export type ClaudeAtRestCommandsDeps = {
   discover?: typeof discoverSkills
 }
 
+type SkillOffers = Map<string, ClaudeSkillSelection | null>
+
 /** Probe Claude for at-rest commands; fall back to account/workspace command folders and skills. */
 export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
+  private readonly shown = new Map<string, SkillOffers>()
+  private readonly sessionExists?: (id: string) => boolean
+  private nextSweep = 64
+  private readonly lastRead = new WeakMap<
+    SkillOffers,
+    WeakMap<AgentSessionSlashCommand[], AgentSessionSlashCommand[]>
+  >()
+
+  // Drafts hold slash text. If two offers could have produced it, refuse to guess.
+  protected override commandsFor(
+    record: AgentSessionRecord,
+    commands?: AgentSessionSlashCommand[]
+  ) {
+    const id = record.sessionId
+    const saved = this.shown.get(id)
+    if (!commands) {
+      return commands
+    }
+    const cached = saved?.size && this.lastRead.get(saved)?.get(commands)
+    if (cached) {
+      return cached
+    }
+    const offers: SkillOffers = saved ?? new Map()
+    for (const command of commands) {
+      const origin = skillOrigins.get(command)
+      const description = command.description
+      if (!origin || !description) {
+        continue
+      }
+      const previous = offers.get(command.name)
+      if (previous === undefined) {
+        offers.set(command.name, { ...origin, description })
+      } else if (
+        previous &&
+        (previous.target !== origin.target ||
+          previous.home !== origin.home ||
+          previous.description !== description)
+      ) {
+        offers.set(command.name, null)
+      }
+    }
+    let result = commands
+    if (offers.size) {
+      if (commands.some((c) => skillOrigins.has(c) && offers.get(c.name) === null)) {
+        result = commands.map((c) =>
+          skillOrigins.has(c) && offers.get(c.name) === null
+            ? { ...c, unavailableReason: MCP_SKILL_NOTICES.changed }
+            : c
+        )
+      }
+      this.lastRead.set(offers, new WeakMap([[commands, result]]))
+      this.remember(id, offers)
+    }
+    return result
+  }
+
+  private remember(id: string, offers: SkillOffers) {
+    this.shown.set(id, offers)
+    if (this.shown.size >= this.nextSweep) {
+      for (const chat of this.shown.keys()) {
+        if (this.sessionExists?.(chat) === false) {
+          this.shown.delete(chat)
+        }
+      }
+      this.nextSweep = this.shown.size + 64
+    }
+    return offers
+  }
+
+  // Startup can precede the first menu read. Both must hold the same map.
+  offeredSkills(sessionId: string): SkillOffers {
+    return this.shown.get(sessionId) ?? this.remember(sessionId, new Map())
+  }
+
   constructor(deps: ClaudeAtRestCommandsDeps) {
     const probes = new PrioritySemaphore(MAX_PROBES_RUNNING)
     super({
@@ -47,10 +126,11 @@ export class ClaudeAtRestCommandCatalog extends AtRestCommandCatalog {
         isLegacyAgentSessionAccountHome(record.accountHome),
       resolveWorkspacePath: deps.resolveWorkspacePath,
       ...(deps.resolveAccountHome ? { resolveAccountHome: deps.resolveAccountHome } : {}),
-      scan: (record, cwd, isCurrent, _generation, signal, admitted, demand) =>
-        scanClaudeAtRest(deps, probes, record, cwd, isCurrent, signal, admitted, demand),
+      scan: (record, cwd, isCurrent, _generation, signal, admitted, demand, _stale, publish) =>
+        scanClaudeAtRest(deps, probes, record, cwd, isCurrent, signal, admitted, demand, publish),
       ...(deps.now ? { now: deps.now } : {})
     })
+    this.sessionExists = deps.sessionExists
   }
 }
 
@@ -62,7 +142,8 @@ async function scanClaudeAtRest(
   isCurrent: () => boolean,
   signal: AbortSignal,
   admitted: () => void,
-  demand: AtRestCommandDemand
+  demand: AtRestCommandDemand,
+  publish: (commands: AgentSessionSlashCommand[]) => void
 ): Promise<AtRestCommandScan> {
   const account = requireLegacyAgentSessionAccountHome(record.accountHome).path
   const { discovery } = deps
@@ -77,6 +158,7 @@ async function scanClaudeAtRest(
         commands: await deps.probe({
           cwd,
           accountHomePath: account,
+          publish,
           isCurrent,
           signal,
           ...(discovery

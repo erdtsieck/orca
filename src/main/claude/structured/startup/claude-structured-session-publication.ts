@@ -191,6 +191,7 @@ export function createClaudeSessionPublication(input: {
       schedules: new ClaudeLiveSchedules(),
       // An unread catalog is unavailable, not empty.
       commands: new ClaudeSlashCommandCatalog(),
+      atRestMcpSkills: input.deps.atRestCommands?.offeredSkills(input.request.identity.sessionId),
       dispatchSequence: 0,
       latestReadDispatchSequence: 0,
       optionMutationSequence: 0,

@@ -11,7 +11,10 @@ import {
   CLAUDE_MODEL_LIST_STDIN
 } from '../../../shared/agent-session/options/model-catalog/claude-model-list-probe'
 import { requireLegacyAgentSessionAccountHome } from '../../../shared/agent-session/lifecycle/accounts/agent-session-account-home'
-import { runClaudeBackgroundAttempts } from '../../../shared/text-generation/launch/claude-background-run-isolation'
+import {
+  claudeRefusedListingFlags,
+  runClaudeBackgroundAttempts
+} from '../../../shared/text-generation/launch/claude-background-run-isolation'
 import { listedModels } from '../structured/launch/claude-structured-model-catalog'
 import { readClaudeCatalogObservation } from './claude-model-catalog-observation'
 import { readClaudeControlResponses } from '../sdk-transport/claude-control-responses'
@@ -41,6 +44,7 @@ import type {
 import type { AgentModelCatalogSuccess } from '../../native-chat/agent-model-catalog/agent-model-catalog-entry'
 
 import {
+  type AgentModelCatalogRunnerOptions,
   AgentModelCatalogProbeError,
   runAgentModelCatalogListing
 } from '../../native-chat/agent-model-catalog/agent-model-catalog-probe-runner'
@@ -69,9 +73,12 @@ export async function runClaudeListing(
   deps: ClaudeModelCatalogProbeDeps,
   request: {
     accountHomePath: string
-    stdin: string
-    site: string
-    cwd?: string
+    controls: (
+      env: NodeJS.ProcessEnv,
+      args: readonly string[],
+      legacy: boolean
+    ) => Pick<AgentModelCatalogRunnerOptions, 'exchange' | 'onOutput' | 'partialOutput'>
+    cwd: string
     signal?: AbortSignal
     isCurrent?: () => boolean
     /** Flags that decide what this CLI loads (a chat's discovery options), read for the resolved CLI. */
@@ -88,50 +95,43 @@ export async function runClaudeListing(
   )
   const discoveryArgs = request.discovery
     ? await waitForPromiseWithSignal(
-        request.discovery({ command, prefixArgs, cwd: request.cwd ?? process.cwd(), env }),
+        request.discovery({ command, prefixArgs, cwd: request.cwd, env }),
         request.signal
       )
     : []
   await skipWhileLoginRenewalDue(env, request.signal)
-  const run = (args: readonly string[]) => {
-    request.signal?.throwIfAborted()
-    if (request.isCurrent && !request.isCurrent()) {
-      throw new Error('Listing context retired')
-    }
-    return (deps.runListing ?? runAgentModelCatalogListing)(
+  request.signal?.throwIfAborted()
+  if (request.isCurrent && !request.isCurrent()) {
+    throw new Error('Listing context retired')
+  }
+  const supplied = [...prefixArgs, ...discoveryArgs]
+  // Never retry a command probe without isolation or launch explicitly configured servers.
+  if (supplied.some((arg) => /^--mcp-config(?:=|$)/.test(arg))) {
+    throw new Error('Cannot isolate Claude command discovery')
+  }
+  const base = [...prefixArgs, ...buildClaudeModelListArgs(true, discoveryArgs)]
+  const flags = ['--permission-mode', 'dontAsk', '--no-session-persistence']
+  const list = (legacy: boolean) =>
+    (deps.runListing ?? runAgentModelCatalogListing)(
+      { command, cwd: request.cwd, args: [...base, ...(legacy ? [] : flags), ...discoveryArgs] },
       {
-        command,
-        args: [...prefixArgs, ...args],
-        stdin: request.stdin,
-        ...(request.cwd ? { cwd: request.cwd } : {})
-      },
-      {
-        site: request.site,
+        site: 'claude-command-catalog-probe',
         inheritedEnv: withOrcaClaudeChatEntrypoint(env, process.platform),
-        signal: request.signal
+        signal: request.signal,
+        ...request.controls(env, supplied, legacy)
       }
     )
-  }
-  const result = await runClaudeBackgroundAttempts({
-    agentId: 'claude',
-    run: (strictMcp) =>
-      run([...buildClaudeModelListArgs(strictMcp, discoveryArgs), ...discoveryArgs]).catch(
-        (error: unknown) => {
-          if (error instanceof AgentModelCatalogProbeError) {
-            return error
-          }
-          throw error
-        }
-      ),
-    failedExit: (outcome) =>
-      outcome instanceof AgentModelCatalogProbeError && outcome.reason === 'exit'
-        ? outcome.failedExit
-        : undefined
+  return list(false).catch((error: unknown) => {
+    const failure = error instanceof AgentModelCatalogProbeError ? error.failedExit : undefined
+    if (
+      claudeRefusedListingFlags(failure) &&
+      !request.signal?.aborted &&
+      request.isCurrent?.() !== false
+    ) {
+      return list(true)
+    }
+    throw error
   })
-  if (result instanceof AgentModelCatalogProbeError) {
-    throw result
-  }
-  return result
 }
 
 // List models and settings with the same resolved executable, environment and account as sessions.

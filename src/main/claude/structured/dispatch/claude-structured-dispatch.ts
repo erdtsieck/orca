@@ -227,6 +227,7 @@ export async function dispatchClaudeTurn(
     : undefined
   try {
     await session.connection.send(message, authorize)
+    session.atRestMcpSkills?.clear()
   } catch (error) {
     const replay = pending.replay
     if (!replay) {

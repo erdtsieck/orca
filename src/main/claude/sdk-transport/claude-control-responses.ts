@@ -6,7 +6,8 @@ const CONTROL_JSON_LIMITS = { structuralTokens: 64 * 1024, nestingDepth: 16 } as
 
 export function readClaudeControlResponses(
   stdout: string,
-  settled?: (requestId: string) => void
+  settled?: (requestId: string) => void,
+  observe?: (message: Record<string, unknown>) => void
 ): Map<string, unknown> {
   const responses = new Map<string, unknown>()
   for (const output of stdout.split(/\r?\n/)) {
@@ -20,6 +21,7 @@ export function readClaudeControlResponses(
       if (!isPlainRecord(frame) || !isPlainRecord(frame.response)) {
         continue
       }
+      observe?.(frame)
       const response = frame.response
       if (
         (response.subtype === 'success' || response.subtype === 'error') &&

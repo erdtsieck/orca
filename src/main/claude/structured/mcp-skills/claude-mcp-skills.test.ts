@@ -8,7 +8,8 @@ import type { ClaudeMcpOAuthEntry } from '../../../rate-limits/providers/claude/
 import type { ClaudeSession } from '../claude-structured-session-state'
 import type { ClaudeMcpControls } from '../../sdk-transport/claude-agent-sdk-control-requests'
 import { claudeMcpToolIndex } from '../mcp-apps/claude-mcp-tool-index'
-import { listClaudeToolSkills } from './claude-mcp-skill-tools'
+import { ClaudeDispatchContentError } from '../dispatch/claude-structured-dispatch-content'
+import { listClaudeToolSkills, skillTarget } from './claude-mcp-skill-tools'
 import * as S from './claude-mcp-skills'
 import * as M from './claude-mcp-skill-session'
 
@@ -265,4 +266,24 @@ it('requires a personal grant, binds the server config and rejects a substituted
     headers: { Example: 'changed' }
   }
   await expect(read()).rejects.toThrow('Claude no longer offers the same skill tools.')
+})
+
+it('never sends a selected first skill as ordinary text if the connection failed', async () => {
+  const server = http(T, 'failed', 'user')
+  const chat = sessionOf(undefined, '2.1.357', {
+    closed: false,
+    mcp: { status: async () => [server] },
+    getSettings: async () => NP
+  })
+  chat.initialization.claudeConfigDir = '/work/.claude'
+  chat.capabilities = ['mcp_call_result_not_for_model_v1', 'mcp_call_check_permissions_v1']
+  chat.atRestMcpSkills = new Map([
+    [
+      'team-skills:check',
+      { home: '/work/.claude', target: skillTarget(server.config), description: 'Check a draft' }
+    ]
+  ])
+  await expect(
+    M.withClaudeMcpSkill(chat, [{ type: 'text', text: '/team-skills:check' }])
+  ).rejects.toBeInstanceOf(ClaudeDispatchContentError)
 })

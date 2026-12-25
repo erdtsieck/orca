@@ -1,4 +1,6 @@
 import { createHmac, randomBytes } from 'node:crypto'
+import { setTimeout as delay } from 'node:timers/promises'
+import { waitForPromiseWithSignal } from '../../../../shared/concurrency/abort-signal-reason'
 import type { McpServerStatus } from '@anthropic-ai/claude-agent-sdk'
 import { withTimeout } from '../../../../shared/concurrency/promise-timeout-fallback'
 import { assertJsonTextStructureWithinLimits } from '../../../../shared/json-stream/json-text-structure-limit'
@@ -14,7 +16,38 @@ import type { ClaudeMcpOAuthEntry } from '../../../rate-limits/providers/claude/
 import type { ClaudeMcpControls } from '../../sdk-transport/claude-agent-sdk-control-requests'
 import { claudeMcpToolIndex, claudeMcpToolName } from '../mcp-apps/claude-mcp-tool-index'
 
-const hasExplicitAuthHeader = (headers: Record<string, string>) =>
+const RAW_PLAN = /^(?:(pro|max(?:_\d+x)?)|(team|enterprise))$/i
+const DISPLAY_PLAN = /^claude (?:(pro|max(?: \d+x)?)|(team|enterprise))$/i
+
+export function mcpSkillsPolicy(settings: unknown, account: unknown, rawPlanType?: string) {
+  const root = record(settings)
+  const acct = record(account)
+  if (!root || root.withheld === true || !Array.isArray(root.sources) || !acct) {
+    return undefined
+  }
+  const display = typeof acct.subscriptionType === 'string' ? acct.subscriptionType.trim() : ''
+  const blocked =
+    !display ||
+    display.toLowerCase() === 'claude api' ||
+    (acct.apiProvider !== undefined && acct.apiProvider !== 'firstParty') ||
+    (typeof acct.apiKeySource === 'string' && acct.apiKeySource !== 'none') ||
+    acct.tokenSource === 'none'
+  const raw = typeof rawPlanType === 'string' ? rawPlanType.trim() : ''
+  const match = blocked ? null : raw ? RAW_PLAN.exec(raw) : DISPLAY_PLAN.exec(display)
+  const managed = root.sources.map(record).filter((e) => e?.source === 'policySettings')
+  const strictPluginOnly = managed.some((e) => {
+    const v = record(e?.settings)?.strictPluginOnlyCustomization
+    return v === true || (Array.isArray(v) && v.includes('skills'))
+  })
+  const flags = managed.map((e) => record(e?.settings)?.disableDirectMcpSkills)
+  return match?.[1]
+    ? { allowed: !flags.includes(true), strictPluginOnly }
+    : match?.[2]
+      ? { allowed: !flags.includes(true) && flags.includes(false), strictPluginOnly }
+      : { allowed: false, strictPluginOnly: false }
+}
+
+export const hasExplicitAuthHeader = (headers: Record<string, string>) =>
   Object.entries(headers).some(([k, v]) => k.toLowerCase() === 'authorization' && v.trim() !== '')
 export function createClaudeManagedOAuthMatcher(
   entries: readonly ClaudeMcpOAuthEntry[] | undefined
@@ -61,19 +94,22 @@ export type ClaudeToolSkills = {
 }
 
 // A command refresh can run unattended. A server's read-only hint alone isn't consent.
-function allowedListing(settings: unknown, tool: string): boolean {
+export function allowedListings(settings: unknown): Set<string> {
   const sources = record(settings)?.sources
-  return (
-    Array.isArray(sources) &&
-    sources.some((source) => {
-      const row = record(source)
-      if (row?.source !== 'userSettings') {
-        return false
+  const allowed = new Set<string>()
+  for (const source of Array.isArray(sources) ? sources : []) {
+    const row = record(source)
+    if (row?.source !== 'userSettings') {
+      continue
+    }
+    const allow = record(record(row.settings)?.permissions)?.allow
+    for (const rule of Array.isArray(allow) ? allow : []) {
+      if (typeof rule === 'string' && /^mcp__[a-zA-Z0-9_-]+__list_skills$/.test(rule)) {
+        allowed.add(rule)
       }
-      const allow = record(record(row.settings)?.permissions)?.allow
-      return Array.isArray(allow) && allow.includes(tool)
-    })
-  )
+    }
+  }
+  return allowed
 }
 
 async function supportsSkillTools(mcp: ClaudeMcpControls, row: McpServerStatus) {
@@ -128,10 +164,45 @@ function parseSkills(text: string): McpSkillEntry[] | null {
   return [...entries.values()]
 }
 
+export async function boundedRefresh(
+  start: (budget: AbortSignal) => Promise<void>,
+  signal?: AbortSignal
+) {
+  const timeout = AbortSignal.timeout(3_000)
+  const budget = signal ? AbortSignal.any([signal, timeout]) : timeout
+  try {
+    await waitForPromiseWithSignal(start(budget), budget)
+    return true
+  } catch (error) {
+    if (signal?.aborted || !timeout.aborted) {
+      throw error
+    }
+    return false
+  }
+}
+
+export async function skillServerStatus(
+  mcp: ClaudeMcpControls,
+  server: string,
+  signal: AbortSignal
+) {
+  const index = claudeMcpToolIndex(mcp)
+  for (;;) {
+    signal.throwIfAborted()
+    const rows = await index.refresh()
+    signal.throwIfAborted()
+    if ((rows.find((row) => row.name === server)?.status ?? 'pending') !== 'pending') {
+      return rows
+    }
+    await delay(150, undefined, { signal })
+  }
+}
+
 export async function listClaudeToolSkills(
   mcp: ClaudeMcpControls,
   row: McpServerStatus,
-  settings: unknown
+  settings: unknown,
+  budget?: AbortSignal
 ): Promise<ClaudeToolSkills | null> {
   const server = row.name
   const source = row.source ?? row.scope ?? ''
@@ -139,12 +210,14 @@ export async function listClaudeToolSkills(
   const list = claudeMcpToolName(server, 'list_skills')
   if (
     !['user', 'dynamic'].includes(source) ||
-    !allowedListing(settings, list) ||
+    !allowedListings(settings).has(list) ||
     !(await supportsSkillTools(mcp, row))
   ) {
     return null
   }
-  const signal = AbortSignal.timeout(15_000)
+  const timeout = AbortSignal.timeout(15_000)
+  const signal = budget ? AbortSignal.any([budget, timeout]) : timeout
+  signal.throwIfAborted()
   const text = textOf(await withTimeout(mcp.callTool(list, {}, signal), 15_000, null), 1024 * 1024)
   const skills = text && parseSkills(text)
   if (!skills) {

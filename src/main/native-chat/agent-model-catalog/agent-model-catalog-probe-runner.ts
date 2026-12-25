@@ -63,6 +63,8 @@ export type AgentModelCatalogRunnerOptions = {
   inheritedEnv?: NodeJS.ProcessEnv
   /** Finish required replies even when an optional control request never completes. */
   partialOutput?: { ready: (stdout: string) => boolean; timeoutMs: number }
+  /** Keep stdin open for follow-up requests until the exchange settles. */
+  exchange?: (write: (input: string) => void) => Promise<void>
   onOutput?: (chunk: string) => void
   completeOutput?: () => boolean
 }
@@ -208,7 +210,15 @@ async function runAgentModelCatalogListingOnce(
         }
       })
       try {
-        child.stdin.end(launch.stdin ?? '')
+        if (options.exchange) {
+          void options
+            .exchange((input) => {
+              child.stdin.write(input)
+            })
+            .then(() => resolve(output.text()), reject)
+        } else {
+          child.stdin.end(launch.stdin ?? '')
+        }
       } catch {}
     })
     return { ok: true, output: text }

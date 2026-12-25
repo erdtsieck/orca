@@ -93,6 +93,8 @@ export function skillDirectoryName(skill: Pick<DiscoveredSkill, 'directoryPath'>
 }
 
 export const MCP_SKILL_NOTICES = {
+  changed: 'This skill changed. Open a new chat to pick it again.',
+  retry: 'Claude could not list these skills. Reopen / to try again.',
   connecting: 'Connecting… its skills appear once it’s ready.',
   needsSignIn: 'Needs sign-in. Sign in from /mcp to use its skills.',
   signInNotShared: 'Chat can’t check this server for skills: Claude Code holds its sign-in.'
@@ -103,6 +105,18 @@ export function localizeSkillUnavailableReason(
   t: (key: string, fallback: string) => string
 ): string {
   const n = MCP_SKILL_NOTICES
+  if (reason === n.changed) {
+    return t(
+      'components.native-chat.composer.mcpSkillChanged',
+      'This skill changed. Open a new chat to pick it again.'
+    )
+  }
+  if (reason === n.retry) {
+    return t(
+      'components.native-chat.composer.mcpSkillListRetry',
+      'Claude could not list these skills. Reopen / to try again.'
+    )
+  }
   return reason === n.connecting
     ? t(
         'components.native-chat.composer.mcpSkillConnecting',
