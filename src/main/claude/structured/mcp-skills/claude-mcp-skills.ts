@@ -4,32 +4,26 @@ import { MCP_SKILL_NOTICES } from '../../../../shared/native-chat/input/composer
 import { record, stringRecord, type McpSkillEntry } from '../../../mcp-skills/mcp-skill-entries'
 import type { McpSkillsServer } from '../../../mcp-skills/mcp-skills-client'
 import type { McpSkillsListing } from '../../../mcp-skills/mcp-skills-listing'
-import type { ClaudeOAuthCredentialReadResult } from '../../../rate-limits/providers/claude/claude-oauth-credentials'
-import {
-  createClaudeManagedOAuthMatcher,
-  SkillServerChanges,
-  skillTarget,
-  mcpSkillsPolicy,
-  type ClaudeToolSkills
-} from './claude-mcp-skill-tools'
+import type { ClaudeOAuthCredentialReadResult as OAuth } from '../../../rate-limits/providers/claude/claude-oauth-credentials'
+import * as tools from './claude-mcp-skill-tools'
 
 export type McpSkillOffer = {
   server: McpSkillsServer
   target?: string
   entry: McpSkillEntry
-  readThroughClaude?: ClaudeToolSkills['readThroughClaude']
+  readThroughClaude?: tools.ClaudeToolSkills['readThroughClaude']
 }
-export type ClaudeOAuthMetadata = Pick<
-  ClaudeOAuthCredentialReadResult,
-  'planType' | 'mcpOAuthServers'
->
+export type ClaudeOAuthMetadata = Pick<OAuth, 'planType' | 'mcpOAuthServers'>
 
 export type ClaudeMcpSkillsSources = {
   status: () => Promise<McpServerStatus[]>
   settings: () => Promise<unknown>
   account: () => Promise<unknown>
   oauthMetadata?: () => Promise<ClaudeOAuthMetadata>
-  listThroughClaude?: (row: McpServerStatus, settings: unknown) => Promise<ClaudeToolSkills | null>
+  listThroughClaude?: (
+    row: McpServerStatus,
+    settings: unknown
+  ) => Promise<tools.ClaudeToolSkills | null>
   list: (server: McpSkillsServer) => Promise<McpSkillsListing>
   resolveStdio?: (row: McpServerStatus) => McpSkillsServer | null
   probeStdioServer?: string
@@ -83,7 +77,7 @@ export class ClaudeMcpSkills {
   private queued: Promise<boolean> | null = null
   private queuedSources: ClaudeMcpSkillsSources | undefined
   // Bumped on drop/reconnect so an in-flight read cannot commit stale rows or checked state.
-  readonly changes = new SkillServerChanges()
+  readonly changes = new tools.SkillServerChanges()
   private resets = 0
   private readonly retained = new Set<string>()
   private readonly offeredServers = new Map<string, string>()
@@ -151,24 +145,21 @@ export class ClaudeMcpSkills {
     return this.refreshing
   }
 
-  private async read(sources: ClaudeMcpSkillsSources): Promise<boolean> {
-    this.retained.clear()
-    const resets = this.resets
+  private async discover(sources: ClaudeMcpSkillsSources) {
     const [status, settings, account, oauthMetadata] = await Promise.allSettled([
       sources.status(),
       sources.settings(),
       sources.account(),
       sources.oauthMetadata?.() ?? Promise.resolve(undefined)
     ])
-    const rows: AgentSessionSlashCommand[] = []
-    const offers = new Map<string, McpSkillOffer>()
     // Fail-closed: require a readable policy and account plan; unknown or failed reads deny.
     const oauth = oauthMetadata.status === 'fulfilled' ? oauthMetadata.value : undefined
-    const plan = oauth?.planType
-    const usesClaudeManagedOAuth = createClaudeManagedOAuthMatcher(oauth?.mcpOAuthServers)
+    const usesClaudeManagedOAuth = tools.createClaudeManagedOAuthMatcher(oauth?.mcpOAuthServers)
     const config = settings.status === 'fulfilled' ? settings.value : null
     const policy =
-      account.status === 'fulfilled' ? mcpSkillsPolicy(config, account.value, plan) : undefined
+      account.status === 'fulfilled'
+        ? tools.mcpSkillsPolicy(config, account.value, oauth?.planType)
+        : undefined
     const allowed = policy?.allowed === true
     if (allowed && status.status === 'rejected') {
       throw status.reason
@@ -189,7 +180,7 @@ export class ClaudeMcpSkills {
           row.status === 'connected'
             ? (httpServerOf(row) ?? (wanted ? (sources.resolveStdio?.(row) ?? null) : null))
             : null
-        let listing: McpSkillsListing | ClaudeToolSkills | { status: 'retry' } | null = null
+        let listing: McpSkillsListing | tools.ClaudeToolSkills | { status: 'retry' } | null = null
         if (server?.transport === 'http' && usesClaudeManagedOAuth(server)) {
           listing = (await sources
             .listThroughClaude?.(row, config)
@@ -202,6 +193,16 @@ export class ClaudeMcpSkills {
         return { row, wanted, server, listing }
       })
     )
+    return { policy, servers, listings }
+  }
+
+  private async read(sources: ClaudeMcpSkillsSources): Promise<boolean> {
+    this.retained.clear()
+    const resets = this.resets
+    const { policy, servers, listings } = await this.discover(sources)
+    const allowed = policy?.allowed === true
+    const rows: AgentSessionSlashCommand[] = []
+    const offers = new Map<string, McpSkillOffer>()
     for (const { row, server, listing } of listings) {
       const http = record(row.config)?.type === 'http'
       const notice =
@@ -270,7 +271,7 @@ export class ClaudeMcpSkills {
           (!server ||
             (server.status === 'pending' &&
               server.config?.type === 'http' &&
-              skillTarget(server.config) === offer.target))
+              tools.skillTarget(server.config) === offer.target))
         ) {
           offers.set(name, offer)
         }

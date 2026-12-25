@@ -205,40 +205,36 @@ export async function withClaudeMcpSkill(
   const formerOf = () => session.mcpSkills?.formerServerOf(inv.name, session.commands.commands)
   const generation = () => session.mcpSkills?.generation(inv.server) ?? 0
   const probe = () => refresh(session, { probeStdioServer: inv.server })
-  let offer: S.McpSkillOffer | undefined
-  let revision = generation()
-  if (selected) {
-    session.mcpSkills ??= new S.ClaudeMcpSkills()
-    const ready = await skillTools.boundedRefresh(async (budget) => {
-      const pending = resolveFirstClaudeSkill(session, inv, selected, meta.account, budget)
-      offer = await pending.catch(() => undefined)
-    }, signal)
-    if ((!ready || revision !== generation()) && !isCommand()) {
-      throw unavailable()
+  const resolveOffer = async () => {
+    if (selected) {
+      session.mcpSkills ??= new S.ClaudeMcpSkills()
+      const revision = generation()
+      const offer = await resolveFirstClaudeSkill(session, inv, selected, meta.account, signal)
+      if (isCommand()) {
+        return
+      }
+      if (!offer || revision !== generation()) {
+        throw unavailable()
+      }
+      session.mcpSkills.retainFirstOffer(inv.name, offer)
+      return { offer, revision }
     }
-  } else {
-    if (session.connection?.mcp && !offerOf() && !session.mcpSkills?.hasCheckedServer(inv.server)) {
+    const checked = session.mcpSkills?.hasCheckedServer(inv.server)
+    if (session.connection?.mcp && !offerOf() && !checked) {
       await skillTools.boundedRefresh(probe, signal)
     }
-    revision = generation()
-    offer = offerOf()
-  }
-  if (isCommand()) {
-    return pass()
-  }
-  if (!offer) {
-    if (selected) {
+    const offer = offerOf()
+    if (!offer && formerOf()) {
       throw unavailable()
     }
-    const former = formerOf()
-    if (former) {
-      throw skillNoLongerOffered(inv.name, former)
-    }
+    return offer && { offer, revision: generation() }
+  }
+  const resolved = await resolveOffer()
+  if (!resolved || isCommand()) {
     return pass()
   }
-  if (selected) {
-    session.mcpSkills?.retainFirstOffer(inv.name, offer)
-  }
+  let offer: S.McpSkillOffer | undefined = resolved.offer
+  const { revision } = resolved
   const load = (current: S.McpSkillOffer) =>
     current.readThroughClaude
       ? waitForPromiseWithSignal(current.readThroughClaude(current.entry, signal), signal)
@@ -248,7 +244,11 @@ export async function withClaudeMcpSkill(
     try {
       markdown = await load(offer)
     } catch (firstError) {
-      if (selected || !(firstError instanceof E.McpSkillVerificationError) || signal?.aborted) {
+      if (
+        offer.readThroughClaude ||
+        !(firstError instanceof E.McpSkillVerificationError) ||
+        signal?.aborted
+      ) {
         throw firstError
       }
       invalidate(offer.server.name)
@@ -268,7 +268,7 @@ export async function withClaudeMcpSkill(
     if (isCommand()) {
       return pass()
     }
-    if (selected || offer?.readThroughClaude) {
+    if (offer?.readThroughClaude) {
       throw unavailable()
     }
     const reason = errorMessage(error)

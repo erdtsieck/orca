@@ -12,6 +12,7 @@ import { claudeMcpToolIndex, claudeMcpToolName } from '../structured/mcp-apps/cl
 import type { McpSkillOffer } from '../structured/mcp-skills/claude-mcp-skills'
 import {
   allowedListings,
+  boundedRefresh,
   mcpSkillsPolicy,
   hasExplicitAuthHeader,
   listClaudeToolSkills,
@@ -103,6 +104,20 @@ export async function discoverClaudeToolSkills(
 
 // An initial send must not wait on, or replace, the live catalog of other servers.
 export async function resolveFirstClaudeSkill(
+  session: ClaudeSession,
+  inv: { server: string; name: string },
+  selected: ClaudeSkillSelection,
+  account: unknown,
+  signal?: AbortSignal
+): Promise<McpSkillOffer | undefined> {
+  let offer: McpSkillOffer | undefined
+  const ready = await boundedRefresh(async (budget) => {
+    offer = await findFirstSkill(session, inv, selected, account, budget).catch(() => undefined)
+  }, signal)
+  return ready ? offer : undefined
+}
+
+async function findFirstSkill(
   session: ClaudeSession,
   inv: { server: string; name: string },
   selected: ClaudeSkillSelection,
